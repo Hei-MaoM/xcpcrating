@@ -24,8 +24,7 @@ const TIER = 'overall' as const
 type LoadState =
   | { status: 'loading' }
   | { status: 'ready'; key: string; rows: SkillLeaderboardRow[]; total: number; totalPages: number; page: number }
-  | { status: 'unavailable' }
-  | { status: 'error'; message: string }
+  | { status: 'error'; key: string; message: string }
 
 /** Official participation is the site-wide default caliber for this board. */
 const MODE: SkillLeaderboardMode = 'official'
@@ -51,12 +50,10 @@ export function SkillBoard() {
   const requestedPage = readPage(searchParams.get('page'))
   const query = searchParams.get('q') ?? ''
   const [state, setState] = useState<LoadState>({ status: 'loading' })
-  const requestKey = `${mode}:${TIER}:${axis}`
+  const requestKey = JSON.stringify([mode, TIER, axis, requestedPage, query])
 
   useEffect(() => {
     let cancelled = false
-    // The worker fetches, decodes and ranks the ~6 MB axis board and answers
-    // with one page, so the main thread never materialises 47k rows.
     querySkillBoard({ mode, tier: TIER, axis, query, page: requestedPage, pageSize: PAGE_SIZE })
       .then((result) => {
         if (cancelled) return
@@ -70,14 +67,14 @@ export function SkillBoard() {
         })
       })
       .catch((error: unknown) => {
-        if (!cancelled) setState({ status: 'error', message: error instanceof Error ? error.message : '题型排行榜加载失败。' })
+        if (!cancelled) setState({ status: 'error', key: requestKey, message: error instanceof Error ? error.message : '题型排行榜加载失败。' })
       })
     return () => {
       cancelled = true
     }
   }, [axis, mode, query, requestKey, requestedPage])
 
-  const isPending = state.status === 'loading' || (state.status === 'ready' && state.key !== requestKey)
+  const isPending = state.status === 'loading' || state.key !== requestKey
   const rows = state.status === 'ready' && state.key === requestKey ? state.rows : []
   const total = state.status === 'ready' && state.key === requestKey ? state.total : 0
   const totalPages = state.status === 'ready' && state.key === requestKey ? state.totalPages : 1
@@ -91,7 +88,7 @@ export function SkillBoard() {
         if (!('page' in updates)) next.delete('page')
         return next
       },
-      { replace: false },
+      { replace: 'q' in updates },
     )
   }
 
@@ -147,9 +144,9 @@ export function SkillBoard() {
           <p className="state__title">无法加载题型榜</p>
           <p>{state.message}</p>
         </div>
-      ) : state.status === 'unavailable' || rows.length === 0 ? (
+      ) : rows.length === 0 ? (
         <div className="state" role="status">
-          {skillLeaderboardEmptyMessage(state.status === 'unavailable' ? 'unavailable' : 'empty')}
+          {skillLeaderboardEmptyMessage('empty')}
         </div>
       ) : (
         <div className="board-card skill-board-card">

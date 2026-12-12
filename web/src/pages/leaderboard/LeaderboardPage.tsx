@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getLeaderboardMeta, getMeta, type Meta } from '../../lib/data'
+import { getHome, type HomeSummary } from '../../lib/data'
 import { formatDate } from '../../lib/format'
 import { Icon } from '../../components/ui/Icon'
 import { BoardAside } from './BoardAside'
@@ -8,49 +8,39 @@ import { RatingsBoard } from './RatingsBoard'
 import { SkillBoard } from './SkillBoard'
 import './dashboard.css'
 
-type BoardKind = 'all' | 'official' | 'skill'
-
-function readBoard(raw: string | null): BoardKind {
-  if (raw === 'all') return 'all'
-  if (raw === 'skill') return 'skill'
-  return 'official'
-}
+type BoardKind = 'official' | 'skill'
 
 const views = [
   ['official', '正式参赛', '仅计入正式参赛成绩'],
-  ['all', '全部参赛', '含打星（非正式）场次'],
   ['skill', '维度榜单', '比较十三个题型维度的长期能力'],
 ] as const
 
-function Overview({ board }: { board: BoardKind }) {
-  const all = board === 'all'
-  const [meta, setMeta] = useState<Meta>()
-  const [counts, setCounts] = useState<{ players: number; schools: number }>()
-  useEffect(() => {
-    getMeta().then(setMeta).catch(() => {})
-  }, [])
-  useEffect(() => {
-    let active = true
-    getLeaderboardMeta(!all).then(data => {
-      if (active) setCounts({ players: data.total, schools: data.schools.length })
-    }).catch(() => {})
-    return () => { active = false }
-  }, [all])
+function Overview({ board, home }: { board: BoardKind; home?: HomeSummary }) {
+  const counts = home?.counts
   return <header className="overview">
     <h1>选手排行榜</h1>
-    {(board === 'all' || board === 'official') && <div className="overview-stats">
+    {board === 'official' && <div className="overview-stats">
       <span><Icon name="users" size={16} />选手 <b>{counts?.players.toLocaleString('en-US') ?? '—'}</b></span>
       <span><Icon name="school" size={16} />学校 <b>{counts?.schools.toLocaleString('en-US') ?? '—'}</b></span>
-      <span><Icon name="trophy" size={16} />比赛 <b>{meta?.counts.contests ?? '—'}</b></span>
+      <span><Icon name="trophy" size={16} />比赛 <b>{counts?.contests ?? '—'}</b></span>
     </div>}
-    {meta && <span className="updated"><Icon name="clock" size={15} />数据更新于 {formatDate(meta.generatedAt).replaceAll('/', '.')}</span>}
+    {home && <span className="updated"><Icon name="clock" size={15} />数据更新于 {formatDate(home.generatedAt).replaceAll('/', '.')}</span>}
   </header>
 }
 
 export default function LeaderboardPage() {
+  const [home, setHome] = useState<HomeSummary>()
+  useEffect(() => {
+    getHome().then(setHome).catch(() => {})
+  }, [])
   const [searchParams, setSearchParams] = useSearchParams()
   if (searchParams.get('board') === 'period') return <Navigate to="/" replace />
-  const board = readBoard(searchParams.get('board'))
+  if (searchParams.get('board') === 'all') {
+    const params = new URLSearchParams(searchParams)
+    params.delete('board')
+    return <Navigate to={{ search: params.toString() }} replace />
+  }
+  const board: BoardKind = searchParams.get('board') === 'skill' ? 'skill' : 'official'
 
   function selectBoard(next: BoardKind) {
     setSearchParams(
@@ -76,7 +66,7 @@ export default function LeaderboardPage() {
 
   return (
     <div className="wrap page-enter dashboard">
-      <Overview board={board} />
+      <Overview board={board} home={home} />
       <div className="dashboard-grid">
         <section className={`results results--${board}`} aria-label="选手积分">
           <div className="view-switch" role="tablist" aria-label="榜单类型">
@@ -85,9 +75,9 @@ export default function LeaderboardPage() {
               {label}
             </button>)}
           </div>
-          {board === 'skill' ? <SkillBoard /> : <RatingsBoard official={board === 'official'} />}
+          {board === 'skill' ? <SkillBoard /> : <RatingsBoard />}
         </section>
-        <BoardAside />
+        <BoardAside home={home} />
       </div>
     </div>
   )

@@ -1,6 +1,6 @@
 import { Avatar } from '../../components/ui/Avatar'
 import { useEffect, useMemo, useState } from 'react'
-import { useParams, Link, useSearchParams } from 'react-router-dom'
+import { useParams, Link } from 'react-router-dom'
 import {
   getPlayer,
   DataError,
@@ -12,7 +12,7 @@ import { formatDate, formatScore } from '../../lib/format'
 import { Caret, CountUp, Reveal, RuleDraw } from '../../components/ui'
 import { RatingChart } from '../../components/charts/RatingChart'
 import { PlayerSkillPanel } from './PlayerSkillPanel'
-import { bestRank, careerSpan, sortedByTime } from './stats'
+import { careerSpan, sortedByTime } from './stats'
 import { contestHref } from './playerPresentation'
 
 type LoadState =
@@ -64,54 +64,24 @@ function MedalWall({ player }: { player: PlayerDetail }) {
   )
 }
 
-type BoardKind = 'all' | 'official'
-
 function Dossier({ player }: { player: PlayerDetail }) {
-  // Scoring caliber, persisted in the URL (?board=all). Default: 正式参赛.
-  const [searchParams, setSearchParams] = useSearchParams()
-  const board: BoardKind = searchParams.get('board') === 'all' ? 'all' : 'official'
-  const isOfficial = board === 'official'
-
-  function selectBoard(next: BoardKind) {
-    setSearchParams(
-      (prev) => {
-        const merged = new URLSearchParams(prev)
-        if (next === 'all') merged.set('board', 'all')
-        else merged.delete('board')
-        return merged
-      },
-      { replace: false },
-    )
-  }
-
-  // Rows that COUNT for the active caliber: all participations, or official-only.
+  // Older player shards can also contain starred appearances.
   const officialRows = useMemo(
     () => player.history.filter((h) => h.official),
     [player.history],
   )
-  const countedRows = isOfficial ? officialRows : player.history
-
-  const span = careerSpan(countedRows)
-  // 最佳名次跟随口径：正式口径取"正式队伍中的名次"，全部口径取全场名次。
+  const span = careerSpan(officialRows)
   const best = useMemo(() => {
-    if (!isOfficial) return bestRank(player.history)
     const ranks = officialRows
       .map((h) => h.rankOfficial)
       .filter((r): r is number => r !== null)
     return ranks.length ? Math.min(...ranks) : null
-  }, [isOfficial, player.history, officialRows])
-  const contestsCount = isOfficial ? officialRows.length : player.contests
-
-  // Standings come precomputed on the player record — no leaderboard fetch.
-  const boardRating = isOfficial ? player.officialRating : player.rating
-  const boardRank = isOfficial ? player.officialRank : player.allRank
+  }, [officialRows])
+  const boardRating = player.officialRating
+  const boardRank = player.officialRank
   const hasBoardRating = boardRating !== null
 
-  // Chart follows the caliber and plots only RATED contests (an unrated /
-  // gated-out contest never moved the rating, so it carries no point). Official
-  // mode remaps onto the official perf / rating / E metrics.
   const chartHistory = useMemo<PlayerHistoryEntry[]>(() => {
-    if (!isOfficial) return player.history.filter((h) => h.rated)
     return officialRows
       .filter((h) => h.ratedOfficial && h.perfOfficial !== null)
       .map((h) => ({
@@ -120,16 +90,12 @@ function Dossier({ player }: { player: PlayerDetail }) {
         rating_after: h.ratingAfterOfficial,
         mu_after: h.muAfterOfficial,
       }))
-  }, [isOfficial, player.history, officialRows])
+  }, [officialRows])
 
-  // History table rows: 正式参赛 lists official contests only (打星 hidden);
-  // 全部参赛 lists everything, tagging the 打星 rows.
-  const historyDesc = useMemo(
-    () => [...sortedByTime(player.history)].reverse(),
-    [player.history],
+  const tableRows = useMemo(
+    () => sortedByTime(officialRows).reverse(),
+    [officialRows],
   )
-  const tableRows = isOfficial ? historyDesc.filter((h) => h.official) : historyDesc
-  const starredCount = player.history.length - officialRows.length
 
   return (
     <div className="page-enter">
@@ -137,29 +103,6 @@ function Dossier({ player }: { player: PlayerDetail }) {
         <Link to="/" className="crumb">
           <Caret dir="left" size={12} /> 选手榜单
         </Link>
-        <div className="caliber">
-          <span className="caliber__label">计分口径</span>
-          <div className="caliber__set" role="tablist" aria-label="计分口径">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isOfficial}
-              className={`caliber__tab ${isOfficial ? 'is-active' : ''}`}
-              onClick={() => selectBoard('official')}
-            >
-              正式参赛
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!isOfficial}
-              className={`caliber__tab ${!isOfficial ? 'is-active' : ''}`}
-              onClick={() => selectBoard('all')}
-            >
-              全部参赛
-            </button>
-          </div>
-        </div>
       </section>
 
       {/* hero */}
@@ -170,9 +113,9 @@ function Dossier({ player }: { player: PlayerDetail }) {
           <div className="dossier-school">{player.org ? <Link to={`/school/${encodeURIComponent(player.org)}`}>{player.org}</Link> : '—'}</div>
           <div className="stat-row">
             <div className="stat">
-              <span className="stat__k">{isOfficial ? '正式场次' : '参赛场次'}</span>
+              <span className="stat__k">正式场次</span>
               <span className="stat__v tnum">
-                <CountUp value={contestsCount} />
+                <CountUp value={officialRows.length} />
               </span>
             </div>
             <div className="stat">
@@ -192,7 +135,7 @@ function Dossier({ player }: { player: PlayerDetail }) {
 
         <aside className="honor-card">
           <div className="honor-card__rail" />
-          <span className="eyebrow">预测分 · {isOfficial ? '仅正式参赛' : '全部参赛'}</span>
+          <span className="eyebrow">预测分 · 仅正式参赛</span>
           <div className="honor-card__num serif tnum">
             {hasBoardRating ? (
               <CountUp value={boardRating ?? 0} decimals={1} duration={1300} />
@@ -206,10 +149,8 @@ function Dossier({ player }: { player: PlayerDetail }) {
               <>
                 积分榜第 <span className="tnum">{boardRank}</span> 位
               </>
-            ) : isOfficial ? (
-              '无正式参赛记录'
             ) : (
-              '场次不足'
+              '无正式参赛记录'
             )}
           </div>
         </aside>
@@ -224,7 +165,7 @@ function Dossier({ player }: { player: PlayerDetail }) {
         <MedalWall player={player} />
       </section>
 
-      <PlayerSkillPanel player={player} official={isOfficial} />
+      <PlayerSkillPanel player={player} />
 
       {/* trajectory chart */}
       <section className="band--2">
@@ -237,8 +178,7 @@ function Dossier({ player }: { player: PlayerDetail }) {
               表现分轨迹
             </span>
             <p className="chart-caption">
-              散点为每场表现分，折线为各场赛后的预测分。当前分按最近收录比赛的次日零点重新计算，可能与最后一次参赛的赛后分不同。
-              {isOfficial ? '（仅正式参赛）' : ''}
+              散点为每场正式参赛的表现分，折线为各场赛后的预测分。当前分按最近收录比赛的次日零点重新计算，可能与最后一次参赛的赛后分不同。
               <br />
               悬停任意一场查看卷宗。
             </p>
@@ -278,18 +218,8 @@ function Dossier({ player }: { player: PlayerDetail }) {
             </thead>
             <tbody>
               {tableRows.map((h, i) => {
-                const starred = !h.official
-                // Unrated (gated-out) contests didn't count toward the ladder —
-                // their 表现分 / 赛后分 render as "—" in the active caliber.
-                const isRowRated = isOfficial ? h.ratedOfficial : h.rated
-                const perfVal = !isRowRated ? null : isOfficial ? h.perfOfficial : h.perf
-                const ratingVal = !isRowRated
-                  ? null
-                  : isOfficial
-                    ? h.ratingAfterOfficial
-                    : h.rating_after
-                const rankVal = isOfficial ? h.rankOfficial : h.rank
-                const teamCountVal = isOfficial ? h.teamCountOfficial : h.teamCount
+                const perfVal = h.ratedOfficial ? h.perfOfficial : null
+                const ratingVal = h.ratedOfficial ? h.ratingAfterOfficial : null
                 return (
                   <tr key={`${h.contestId}-${i}`}>
                     <td className="dim tnum">{formatDate(h.startAt)}</td>
@@ -302,10 +232,9 @@ function Dossier({ player }: { player: PlayerDetail }) {
                       <span className="team-name" style={{ fontSize: 15 }}>
                         {h.teamName}
                       </span>
-                      {starred ? <span className="star-tag">打星</span> : null}
                     </td>
                     <td className="right tnum">
-                      {rankVal ?? '—'} <span className="dim">/ {teamCountVal ?? '—'}</span>
+                      {h.rankOfficial ?? '—'} <span className="dim">/ {h.teamCountOfficial ?? '—'}</span>
                     </td>
                     <td className="right">
                       {perfVal === null ? (
@@ -325,13 +254,7 @@ function Dossier({ player }: { player: PlayerDetail }) {
             </tbody>
           </table>
           </div>
-          <div className="history-foot">
-            {isOfficial
-              ? `共 ${officialRows.length} 场正式参赛`
-              : `共 ${player.history.length} 场${
-                  starredCount > 0 ? ` · 含打星 ${starredCount} 场` : ''
-                }`}
-          </div>
+          <div className="history-foot">共 {officialRows.length} 场正式参赛</div>
         </div>
       </section>
     </div>

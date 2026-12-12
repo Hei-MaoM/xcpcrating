@@ -29,6 +29,7 @@ export function decodeSkillLeaderboardRows(
   return {
     ...payload,
     rows: (rows as unknown[][]).map((row) => ({
+      rank: asNumber(pick(row, 'rank')) ?? undefined,
       key: String(pick(row, 'key') ?? ''),
       name: String(pick(row, 'name') ?? ''),
       org: String(pick(row, 'org') ?? ''),

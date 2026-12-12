@@ -1,30 +1,6 @@
-import {
-  dataUrl,
-  getSkillLeaderboardIndex,
-  type PanelScope,
-  type SkillAxisKey,
-} from '../../lib/data'
-import { buildSkillBoardPage, type SkillBoardPage } from './skillWorkerCore'
-import type { SkillWorkerRequest, SkillWorkerResponse } from './skillWorkerProtocol'
-
-/**
- * Seven-dimension board access.
- *
- * The board's axis files are ~6 MB JSON documents; decoding and ranking them on
- * the main thread blocked the first paint. All of that runs in a module-scoped
- * worker, which caches the last two calibers and answers with a single page of
- * rows. Environments without Worker support (or a worker that fails to boot)
- * transparently fall back to the main thread with identical results.
- */
-
-export interface SkillBoardQuery {
-  mode: 'all' | 'official'
-  tier: PanelScope
-  axis: SkillAxisKey
-  query: string
-  page: number
-  pageSize: number
-}
+import { dataUrl, fetchJson } from '../../lib/requests'
+import { loadSkillPage } from './skillWorkerCore'
+import type { SkillBoardPage, SkillBoardQuery, SkillWorkerRequest, SkillWorkerResponse } from './skillWorkerProtocol'
 
 interface PendingEntry {
   request: SkillBoardQuery
@@ -72,7 +48,6 @@ function createWorker(): Worker | null {
 
 function handleMessage(message: SkillWorkerResponse): void {
   if (message.type === 'error') {
-    if (message.id === undefined) return
     const entry = pending.get(message.id)
     if (!entry) return
     pending.delete(message.id)
@@ -86,7 +61,7 @@ function handleMessage(message: SkillWorkerResponse): void {
   if (!entry) return
   pending.delete(message.id)
   entry.resolve({
-    rows: message.rows as SkillBoardPage['rows'],
+    rows: message.rows,
     total: message.total,
     totalPages: message.totalPages,
     page: message.page,
@@ -94,8 +69,7 @@ function handleMessage(message: SkillWorkerResponse): void {
 }
 
 async function queryOnMainThread(request: SkillBoardQuery): Promise<SkillBoardPage> {
-  const board = await getSkillLeaderboardIndex(request.mode, request.tier, request.axis)
-  return buildSkillBoardPage(board.rows, request.query, request.page, request.pageSize)
+  return loadSkillPage(request, fetchJson)
 }
 
 /** Resolve one page of the thirteen-dimension board. */

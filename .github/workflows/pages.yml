@@ -105,7 +105,7 @@ jobs:
       - name: Verify the audited problem manifest is present
         run: |
           test -f data/problem-types/2023-present-all-qoj-v2.json \
-            || { echo "::error::data/problem-types/2023-present-all-qoj-v2.json is missing; the problem ratings and seven-dimension panels cannot be built."; exit 1; }
+            || { echo "::error::data/problem-types/2023-present-all-qoj-v2.json is missing; the problem ratings and thirteen-dimension panels cannot be built."; exit 1; }
           test -f data/problem-catalog.json \
             || echo "::warning::data/problem-catalog.json is missing; audited titles/links degrade to raw srk fallbacks."
 
@@ -115,8 +115,8 @@ jobs:
         run: |
           set -euo pipefail
           # Hash paths and blob IDs, including src/**/*.py, src/**/*.json,
-          # data/** and predictions/**. Renaming an input also changes the key.
-          digest="$(git ls-tree -r -z HEAD -- src data predictions requirements.txt pyproject.toml | sha256sum)"
+          # data/** and dependency files. Renaming an input also changes the key.
+          digest="$(git ls-tree -r -z HEAD -- src data requirements.txt pyproject.toml | sha256sum)"
           echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
           # Also handle a full checkout fallback without mixing in tracked data.
           rm -rf web/public/data
@@ -126,7 +126,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: web/public/data
-          key: exported-v2-${{ runner.os }}-${{ needs.check.outputs.srk_sha }}-${{ steps.inputs.outputs.digest }}
+          key: exported-v3-${{ runner.os }}-${{ needs.check.outputs.srk_sha }}-${{ steps.inputs.outputs.digest }}
 
       - name: Set up Python
         if: steps.bundle.outputs.cache-hit != 'true'
@@ -222,14 +222,13 @@ jobs:
           fi
           exit "$npm_status"
 
-      - name: Check the bundle and drop the unused skill summary index
+      - name: Check the export before caching
         run: |
           test -s web/public/data/meta.json
           test -s web/public/data/contests-index.json
           test -s web/public/data/problems-index.json
-          # The frontend reads the per-axis boards. Omit the 88 MB aggregate
-          # from both the cache and the Pages artifact.
-          rm -f web/public/data/skill-leaderboards/index.json
+          test -s web/public/data/search-source.json
+          test -s web/public/data/trends-source.json
 
       - name: Save the exported bundle
         if: steps.bundle.outputs.cache-hit != 'true' && steps.bundle.outputs.cache-primary-key != ''
@@ -245,6 +244,10 @@ jobs:
       - name: Build the frontend
         working-directory: web
         run: npm run build
+
+      - name: Verify the deployed data contract and pagination
+        working-directory: web
+        run: npm run verify:data
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5

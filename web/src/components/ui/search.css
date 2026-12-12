@@ -1,0 +1,40 @@
+.search button { border: 0; font-family: inherit; }
+.search .search__clear {
+  position: absolute; inset: 50% 4px auto auto; transform: translateY(-50%);
+  width: 28px; height: 28px; border-radius: 6px; font: 21px/1 var(--sans);
+  color: var(--ink-3); background: transparent; cursor: pointer;
+}
+.search .search__clear:hover { background: var(--paper-sunk); color: var(--ink); }
+.topbar .search .search__menu {
+  width: min(435px, 92vw); max-height: min(510px, 64dvh); overflow: hidden;
+  display: flex; flex-direction: column; border-radius: 12px;
+}
+.search__list { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.search__scopes, .search__hints div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.search__scopes { flex: none; border-bottom: 1px solid var(--line); padding: 8px 10px; }
+.search__scopes button, .search__hints button, .search__empty button {
+  color: var(--ink-2); border-radius: 6px; font-size: 13px; padding: 6px 12px;
+  background: transparent; cursor: pointer; line-height: 1.45;
+}
+.search__hints { padding: 16px; font-size: 13px; color: var(--ink-3); }
+.search__hints div { margin-top: 10px; }
+.search__hints button, .search__scopes button:hover { background: var(--paper-2); }
+.search__scopes button[aria-pressed=true], .search__hints button:hover, .search__empty button {
+  background: var(--oxford-tint); color: var(--oxford-deep); font-weight: 600;
+}
+.search__empty button { margin-left: 10px; }
+.search .search__item { align-items: center; justify-content: start; padding: 10px 14px; gap: 11px; }
+.search .search__item.is-active { background: var(--oxford-tint); }
+.search__symbol { flex: none; display: grid; place-items: center; width: 32px; height: 32px; color: var(--ink-3); background: var(--paper-2); border-radius: 9px; }
+.is-active .search__symbol { color: var(--oxford); background: var(--card); }
+.search__copy { display: grid; gap: 3px; min-width: 0; font-size: 14px; line-height: 1.45; }
+.search__copy mark { color: var(--oxford-deep); background: transparent; font-weight: 700; }
+.search__item .search__copy .meta { white-space: normal; }
+.search__kind { flex: none; font-size: 12px; color: var(--ink-3); margin-left: auto; }
+@media (max-width: 640px) {
+  .topbar .search .search__menu { width: calc(100vw - 28px); max-height: min(450px, 55dvh); }
+  .topbar .search input:focus { font-size: 16px; }
+  .topbar .search input:not(:placeholder-shown) { padding-right: 30px; }
+  .search__scopes { gap: 2px; justify-content: space-around; }
+  .search__hints button { padding-inline: 9px; }
+}

@@ -1,6 +1,6 @@
 """Static web data exporter for the xcpc-rating data site.
 
-Replay BlendRating v2 for both participation modes. Freeze predictions for
+Replay BlendRating v2 for official participants. Freeze predictions for
 an entire Beijing calendar day before applying the first result of that day.
 
 Run as a module::
@@ -26,7 +26,7 @@ Pipeline, per contest in chronological order (same order the loader guarantees):
 After the full replay the terminal engine state plus the accumulated per-contest
 and per-player aggregates are written out as the contract files. JSON is emitted
 compact (no spaces); the player index is the array-compressed form; player detail
-files are sharded into 256 buckets by the first two hex chars of ``md5(key)``.
+files are sharded into 4096 buckets by the first three hex chars of ``md5(key)``.
 """
 
 from __future__ import annotations
@@ -98,7 +98,6 @@ from .skill_panel import (
     build_player_skill_panels,
     compact_player_skill_panels,
 )
-from .prediction import PredictionSnapshots, prediction_index_entry
 from .tier import classify_tier
 from .validate import pairwise_concordance_for_teams
 
@@ -111,19 +110,13 @@ ENGINE = BlendRatingEngine.name
 # after one contest); only a player with 0 rated contests carries a null rating.
 MIN_RATED_CONTESTS = 1
 
-# Player detail files are sharded into 256 buckets by md5(key)[:2].
-SHARD_HEX_LEN = 2
+SHARD_HEX_LEN = 2  # School rankings and school histories.
+PLAYER_SHARD_HEX_LEN = 3
 
-# Leaderboard pages are the exact size rendered by the frontend. The initial
-# route therefore downloads one page instead of the complete 50k+ player board.
+# Physical pages are independent of the frontend's display size.
 LEADERBOARD_PAGE_SIZE = 100
-
-# Skill leaderboard page size for Phase 2 pagination
 SKILL_LEADERBOARD_PAGE_SIZE = 100
 
-# The type leaderboard is a deliberately small, independent index.  It keeps
-# the player shards useful for detail pages while allowing the leaderboard page
-# to load one JSON document instead of scanning all 256 player shards.
 SKILL_LEADERBOARD_INDEX_VERSION = "skill-leaderboards-v3"
 SKILL_LEADERBOARD_ROW_FIELDS = (
     "rank",
@@ -141,11 +134,8 @@ SKILL_LEADERBOARD_ROW_FIELDS = (
     "confidence",
 )
 
-# A single-axis board is ordered by ``rankScore`` (the rank is the row index),
-# so it ships the same fields minus the redundant ``rank`` column.
-SKILL_LEADERBOARD_AXIS_FIELDS = tuple(
-    field for field in SKILL_LEADERBOARD_ROW_FIELDS if field != "rank"
-)
+# Ranks must survive ties that cross physical page boundaries.
+SKILL_LEADERBOARD_AXIS_FIELDS = SKILL_LEADERBOARD_ROW_FIELDS
 
 # Default I/O, resolved relative to the repo root (this file lives at
 # src/xcpc_rating/export_web.py). Source data is a git submodule
@@ -159,7 +149,6 @@ DEFAULT_PROBLEM_TYPES = os.path.join(
 DEFAULT_PROBLEM_CATALOG = os.path.join(
     _REPO_ROOT, "data", "problem-catalog.json"
 )
-PREDICTION_SPECS = os.path.join(_REPO_ROOT, "predictions")
 
 # Numeric rounding for compact, stable JSON (ratings/perf to 2 dp).
 _ROUND_DP = 2
@@ -184,6 +173,10 @@ _PENALTY_MINUTE_DIVISOR = {
 def contest_slug(contest_id: str) -> str:
     """Map a contest id to a filesystem-safe slug (``'/'`` -> ``'__'``)."""
     return contest_id.replace("/", "__")
+
+
+def profile_shard(key: str) -> str:
+    return hashlib.md5(key.encode("utf-8")).hexdigest()[:PLAYER_SHARD_HEX_LEN]
 
 
 def player_shard(key: str) -> str:
@@ -602,6 +595,7 @@ def replay_and_collect(
     problem_manifest: Mapping[str, object] | None = None,
     problem_catalog: Mapping[str, object] | None = None,
     predictions=None,
+    medal_contest_ids=None,
 ):
     """Time-ordered replay collecting everything the contract files need.
 
@@ -610,7 +604,7 @@ def replay_and_collect(
     _PlayerAcc. The engine is driven exactly like the validator: predict
     (pre-update), then process, with no look-ahead leakage.
     """
-    engine = BlendRatingEngine()
+    engine = BlendRatingEngine(official_only=True)
     problem_manifest = problem_manifest or {
         "version": "problem-types-none",
         "problems": {},
@@ -627,9 +621,30 @@ def replay_and_collect(
     for contest, scores, pre_member_expect, counts in _snapshots(contests, engine, predictions):
         slug = contest_slug(contest.id)
         pred_rank = predicted_ranks(scores)
-        # Contest-level review metrics use the same effective sample as the
-        # validator: participated, rostered teams only.
         conc = pairwise_concordance_for_teams(scores, contest.teams)
+        # Keep source positions for the original standings. Only competing,
+        # official teams receive compact ranks, predictions and rating history.
+        indices = [i for i, team in enumerate(contest.teams) if engine._counts(team)]
+        counted = [contest.teams[i] for i in indices]
+        official_ranks = dict(zip(indices, rerank_1224(counted)))
+        known_members = {
+            i: sum(counts.get(m.key, 0) > 0 for m in contest.teams[i].members)
+            for i in indices
+        }
+        metrics = compute_contest_metrics(
+            [
+                MetricTeam(
+                    rating=scores[i] if scores[i] is not None else PRIOR_MU,
+                    actual_rank=official_ranks[i],
+                    known_members=known_members[i],
+                )
+                for i in indices
+            ],
+            awards_medals=(
+                not _is_online_prelim(contest)
+                and (medal_contest_ids is None or contest.id in medal_contest_ids)
+            ),
+        )
 
         # Recover team display names and the raw problem statuses (positionally
         # aligned with teams).  The loader intentionally drops statuses from
@@ -682,9 +697,12 @@ def replay_and_collect(
         pre_team_rating = scores
         # Problem-type evidence is also derived from raw statuses.  It is kept
         # transiently on each player's accumulator and compacted into a skill
-        # panel after both participation modes have been replayed.
+        # panel after the replay.
         team_skill_evidence = []
         for idx, team in enumerate(contest.teams):
+            if idx not in official_ranks:
+                team_skill_evidence.append([])
+                continue
             member_weights = _team_skill_member_weights(engine, team)
             per_member = []
             for member_index, _member in enumerate(team.members):
@@ -719,14 +737,14 @@ def replay_and_collect(
 
         # Preserve actual rated-count increments even for multiple events on one day.
         pre_contests = {m.key: engine._players[m.key]["contests"]
-                        for t in contest.teams for m in t.members if m.key in engine._players}
+                        for t in counted for m in t.members if m.key in engine._players}
 
         # Collect leakage-free item responses against each team's pre-contest
         # rating. Explicitly missing statuses are excluded; FB is accepted.
         for problem_index, problem in enumerate(problem_overview):
             canonical = problem.get("canonicalId") or f"{contest.id}:{problem.get('alias', problem_index)}"
             for team_index, team in enumerate(contest.teams):
-                if not team.official or not getattr(team, "participated", True):
+                if team_index not in official_ranks:
                     continue
                 rating = pre_team_rating[team_index]
                 if rating is None and team.members:
@@ -762,28 +780,21 @@ def replay_and_collect(
             raw_row = raw_rows[idx] if idx < len(raw_rows) else {}
             team_name, team_org = _team_display(raw_row)
 
-            # A non-participated team (0 submissions) is *displayed* in the
-            # contest detail but is not a scoring row -- the engine never scored
-            # it, so its perf / preRating / muDelta / predictedRank are null, and
-            # its members get no history row (their contest count is unchanged,
-            # "as if they never came"). member_docs is still emitted for all rows
-            # so the standings render in full.
-            participated = getattr(team, "participated", True)
+            # Starred teams and teams with no submissions are display-only.
+            official_rank = official_ranks.get(idx)
 
             # A team's perf is shared by all its real members; ghost team -> None.
             # Ladder口径 (this contest's recovered performance, champion solve
             # for rank-1 teams) so the perf and 变化 columns agree.
             team_perf = None
-            if participated and team.members:
+            if official_rank is not None and team.members:
                 team_perf = _perf_tail(engine, team.members[0].key)
 
             member_docs = []
             for member_index, member in enumerate(team.members):
                 member_docs.append({"key": member.key, "name": member.display_name})
 
-                if not participated:
-                    # No belief sample, no history row, no contest count for a
-                    # member who did not actually compete.
+                if official_rank is None:
                     continue
 
                 acc = players.get(member.key)
@@ -812,8 +823,8 @@ def replay_and_collect(
                     history_panel_fields(
                         tier=contest_tier,
                         solved=team.solved,
-                        rank=team.rank,
-                        team_count=len(contest.teams),
+                        rank=official_rank,
+                        team_count=len(counted),
                         extracted=row_panel_metrics[idx],
                     )
                     if panel_eligible
@@ -826,12 +837,9 @@ def replay_and_collect(
                         "title": contest.title,
                         "startAt": _isoformat(contest.start_at),
                         "teamName": team_name,
-                        "rank": team.rank,
-                        "teamCount": len(contest.teams),
-                        # Official ranking flag (false = 打星/非正式). Drives the
-                        # player page's 正式参赛 view: a starred row is still shown
-                        # but its score columns render "—".
-                        "official": bool(team.official),
+                        "rank": official_rank,
+                        "teamCount": len(counted),
+                        "official": True,
                         # Whether the contest counted toward the ladder; an unrated
                         # (gated-out) row renders its score columns as "—".
                         "rated": rated,
@@ -847,19 +855,18 @@ def replay_and_collect(
                     }
                 )
 
-            # Pre-contest team rating and this contest's mean E change. Ghost
-            # teams (no roster) carry null for both (no belief to read). A
-            # non-participated team carries null for the predicted rank, perf,
-            # preRating and muDelta -- it was never scored.
-            if participated:
-                pre_rating = pre_team_rating[idx]
-                mu_delta = _team_mu_delta(engine, team, pre_member_expect)
-                predicted_rank = pred_rank[idx]
-            else:
-                pre_rating = None
-                mu_delta = None
-                predicted_rank = None
-
+            mu_delta = (
+                _team_mu_delta(engine, team, pre_member_expect)
+                if official_rank is not None else None
+            )
+            # Keep the existing wire aliases for older clients. Both views
+            # use the same scores, only the original standings retain raw rank.
+            score_fields = {
+                "predictedRank": pred_rank[idx],
+                "perf": _round(team_perf) if team_perf is not None else None,
+                "preRating": _round(scores[idx]) if scores[idx] is not None else None,
+                "muDelta": _round(mu_delta) if mu_delta is not None else None,
+            }
             team_docs.append(
                 {
                     "rank": team.rank,
@@ -869,10 +876,10 @@ def replay_and_collect(
                     "penalty": _penalty_minutes(raw_row),
                     "official": team.official,
                     "members": member_docs,
-                    "predictedRank": predicted_rank,
-                    "perf": _round(team_perf) if team_perf is not None else None,
-                    "preRating": _round(pre_rating) if pre_rating is not None else None,
-                    "muDelta": _round(mu_delta) if mu_delta is not None else None,
+                    **score_fields,
+                    **{f"{key}Official": value for key, value in score_fields.items()},
+                    "rankOfficial": official_rank,
+                    "knownMembersOfficial": known_members.get(idx),
                 }
             )
 
@@ -889,6 +896,7 @@ def replay_and_collect(
                 "tier": classify_tier(contest),
                 "onlinePreliminary": _is_online_prelim(contest),
                 "teamCount": len(contest.teams),
+                "contestMetrics": metrics,
                 "concordance": _round(conc) if conc is not None else None,
                 "unrated": contest.id in UNRATED_CONTESTS,
                 "unratedNote": UNRATED_CONTESTS.get(contest.id),
@@ -897,6 +905,14 @@ def replay_and_collect(
                 "_champion": champion,
             }
         )
+
+    # Some starred team members also have an official career elsewhere.
+    # Only those with a dossier should link to a player detail page.
+    for doc in contest_docs:
+        for team in doc["teams"]:
+            for member in team["members"]:
+                if member["key"] not in players:
+                    member["hasProfile"] = False
 
     # Fit all problem intercepts after the replay so every contest sees the
     # same historical calibration, while team ratings remain strictly pre-event.
@@ -944,129 +960,6 @@ def replay_and_collect(
             evidence["problemModel"] = fitted.get("model", "1PL")
             evidence["problemDiscrimination"] = fitted.get("discrimination", 1.0)
     return contest_docs, players, engine
-
-
-def replay_official(contests, medal_contest_ids=None, predictions=None):
-    """Official-only replay: board, histories, team docs, and contest metrics.
-
-    Runs the engine with ``official_only=True`` so 打星 / official:false teams are
-    absent from the field entirely (no rank, no score, no influence). Produces
-    everything the 正式参赛 口径 needs, all computed over the official subset:
-
-    * ``history[key][slug]`` -- per member: this contest's recovered perf,
-      post-contest display rating / published score, rank among official teams (1224
-      over the official subset), official team count, and whether it counted
-      (``rated``; a gated-out row is unrated).
-    * ``contest_teams[slug][team_index]`` -- per official team: ``predictedRank``
-      (1224 over official strengths), ``perf``, ``preRating``, ``muDelta``, and
-      ``rank`` (among official teams), plus the count of members who had rated
-      official history before the contest.
-    * ``contest_metrics[slug]`` -- the six pre-contest field-strength scores
-      and the post-contest result weirdness. Strength admits every official
-      participating team at equal weight, including wholly unknown rosters.
-      Weirdness only compares teams whose three members all have history.
-
-    ``medal_contest_ids`` is the set whose raw SRK files carry an explicit,
-    positive medal rule. When omitted, direct callers retain the historical
-    non-network default; the production exporter always supplies the set.
-
-    Contests on the same Beijing calendar day are all snapshotted before any
-    of them updates the engine. This prevents an arbitrary ID/order tie-break
-    from leaking one simultaneous result into another contest's prediction or
-    strength metrics.
-
-    Returns ``(history, contest_teams, contest_metrics, engine)``; ``engine`` is
-    the terminal official engine (for the board).
-    """
-    engine = BlendRatingEngine(official_only=True)
-    history: dict[str, dict[str, dict]] = {}
-    contest_teams: dict[str, dict[int, dict]] = {}
-    contest_metrics: dict[str, dict] = {}
-
-    for contest, scores, pre_member_expect, counts in _snapshots(contests, engine, predictions):
-        slug = contest_slug(contest.id)
-        official_idx = [
-            i
-            for i, team in enumerate(contest.teams)
-            if engine._counts(team)  # noqa: SLF001
-        ]
-        counted = [contest.teams[i] for i in official_idx]
-        official_scores = [scores[i] for i in official_idx]
-        pred_official = predicted_ranks(official_scores)
-        official_ranks = rerank_1224(counted)
-
-        pre_contests = {m.key: engine._players[m.key]["contests"]
-                        for t in counted for m in t.members if m.key in engine._players}
-        known_members = [sum(counts.get(m.key, 0) > 0 for m in t.members) for t in counted]
-        pre_team_rating = official_scores
-        metric_teams = [
-            MetricTeam(
-                rating=official_scores[j] if official_scores[j] is not None else PRIOR_MU,
-                actual_rank=official_ranks[j],
-                known_members=known_members[j],
-            )
-            for j in range(len(counted))
-        ]
-        if medal_contest_ids is None:
-            awards_medals = not _is_online_prelim(contest)
-        else:
-            awards_medals = (
-                contest.id in medal_contest_ids
-                and not _is_online_prelim(contest)
-            )
-        contest_metrics[slug] = compute_contest_metrics(
-            metric_teams,
-            awards_medals=awards_medals,
-        )
-        official_count = len(counted)
-
-        engine.process_contest(contest)
-
-        team_map: dict[int, dict] = {}
-        for j, team in enumerate(counted):
-            i = official_idx[j]
-            team_perf = (
-                _perf_tail(engine, team.members[0].key)
-                if team.members
-                else None
-            )
-            mu_delta = _team_mu_delta(engine, team, pre_member_expect)
-            pre_rating = pre_team_rating[j]
-            team_map[i] = {
-                "predictedRank": pred_official[j],
-                "perf": _round(team_perf) if team_perf is not None else None,
-                "preRating": (
-                    _round(pre_rating) if pre_rating is not None else None
-                ),
-                "muDelta": _round(mu_delta) if mu_delta is not None else None,
-                "rank": official_ranks[j],
-                "knownMembers": known_members[j],
-            }
-            for member in team.members:
-                disp = _display_state(engine, member.key)
-                if disp is None:
-                    continue
-                member_perf = _perf_tail(engine, member.key)
-                state = engine._players.get(member.key)  # noqa: SLF001
-                rated = (
-                    bool(state)
-                    and state["contests"] > pre_contests.get(member.key, 0)
-                )
-                history.setdefault(member.key, {})[slug] = {
-                    "perf": (
-                        _round(member_perf)
-                        if member_perf is not None
-                        else None
-                    ),
-                    "rating_after": _round(disp[0]),
-                    "mu_after": _round(disp[1]),
-                    "rank": official_ranks[j],
-                    "team_count": official_count,
-                    "rated": rated,
-                }
-        contest_teams[slug] = team_map
-
-    return history, contest_teams, contest_metrics, engine
 
 
 def _champion(team_docs: list[dict]) -> dict:
@@ -1170,7 +1063,6 @@ def build_player_records(
     players,
     engine,
     medals=None,
-    official_history=None,
     board_ranks=None,
     problem_types_version: str | None = None,
 ):
@@ -1179,11 +1071,7 @@ def build_player_records(
     ``rating`` is ``None`` for players below the ``MIN_RATED_CONTESTS`` gate.
     Returns a dict key -> record.
 
-    ``board_ranks`` is the optional ``{"all": {key: rank}, "official": {key: rank},
-    "officialRating": {key: rating}}`` from the two finished leaderboards. When
-    supplied, each record carries ``allRank`` / ``officialRank`` /
-    ``officialRating`` (null when the player is absent from that board), so the
-    player page renders its standings without downloading the full boards.
+    ``board_ranks`` maps each player key to its official ranking.
 
     ``medals`` is the optional ``{key: {tier: {gold,silver,bronze}}}`` tally from
     :func:`xcpc_rating.medals.collect_medals`. When supplied, a player who earned
@@ -1191,20 +1079,10 @@ def build_player_records(
     they medaled (zero-medal tiers are dropped); players with no medals omit the
     field entirely. When ``medals`` is ``None`` the field is never emitted.
 
-    ``official_history`` is the optional ``{key: {slug: {perf, rating_after,
-    mu_after, rank, team_count, rated}}}`` map from :func:`replay_official`. When
-    supplied, each history row gains ``perfOfficial`` / ``ratingAfterOfficial`` /
-    ``muAfterOfficial`` / ``rankOfficial`` / ``teamCountOfficial`` /
-    ``ratedOfficial`` (null/false for a 打星 appearance with no official row), so
-    the player page's 正式参赛 view can render the official-only trajectory and the
-    rank-among-official-teams name次.
+    The *Official aliases keep existing chart and trend clients compatible.
     """
     medals = medals or {}
-    official_history = official_history or {}
     board_ranks = board_ranks or {}
-    all_rank_map = board_ranks.get("all") or {}
-    official_rank_map = board_ranks.get("official") or {}
-    official_rating_map = board_ranks.get("officialRating") or {}
     records: dict[str, dict] = {}
     skill_evidence: dict[str, list[dict]] = {}
     for key, acc in players.items():
@@ -1217,26 +1095,19 @@ def build_player_records(
         else:
             rating = None
 
-        # Merge in the official-only replay's per-contest perf/rating. A starred
-        # contest has no official row -> the *Official fields stay null.
-        off = official_history.get(key, {})
-        history = []
-        for row in acc.history:
-            o = off.get(row["contestId"])
-            history.append(
-                {
-                    **row,
-                    "perfOfficial": o["perf"] if o else None,
-                    "ratingAfterOfficial": o["rating_after"] if o else None,
-                    "muAfterOfficial": o["mu_after"] if o else None,
-                    "rankOfficial": o["rank"] if o else None,
-                    "teamCountOfficial": o["team_count"] if o else None,
-                    "rankPercentOfficial": (
-                        rank_percent(o["rank"], o["team_count"]) if o else None
-                    ),
-                    "ratedOfficial": o["rated"] if o else False,
-                }
-            )
+        history = [
+            {
+                **row,
+                "perfOfficial": row["perf"],
+                "ratingAfterOfficial": row["rating_after"],
+                "muAfterOfficial": row["mu_after"],
+                "rankOfficial": row["rank"],
+                "teamCountOfficial": row["teamCount"],
+                "rankPercentOfficial": rank_percent(row["rank"], row["teamCount"]),
+                "ratedOfficial": row["rated"],
+            }
+            for row in acc.history
+        ]
 
         record = {
             "key": key,
@@ -1245,9 +1116,8 @@ def build_player_records(
             "contests": contests,
             "rating": rating,
             # Precomputed standings so the player page needs no leaderboard fetch.
-            "allRank": all_rank_map.get(key),
-            "officialRank": official_rank_map.get(key),
-            "officialRating": official_rating_map.get(key),
+            "officialRank": board_ranks.get(key),
+            "officialRating": rating,
             "history": history,
         }
         if acc.skill_evidence:
@@ -1269,34 +1139,19 @@ def build_player_records(
     return records
 
 
-def build_players_index(records) -> list[list]:
-    """Compact array-of-arrays index.
-
-    Row form: ``[key, name, org, contests, rating]``. Sorted by descending
-    rating (the default browse order), null ratings last, with key as a stable
-    tiebreaker.
-    """
-    rows = [
-        [
-            r["key"],
-            r["name"],
-            r["org"],
-            r["contests"],
-            r["rating"],
-        ]
-        for r in records.values()
+def build_search_source(records) -> list[list]:
+    """One identity per row, including profiles without a published rating."""
+    return [
+        [record["key"], record["name"], record["org"], record["contests"]]
+        for record in records.values()
     ]
-    # Sort by descending rating; None sinks to the bottom. (-inf sort key for
-    # null ratings keeps them last while a stable key tiebreaker stays stable.)
-    rows.sort(key=lambda row: (-(row[4] if row[4] is not None else float("-inf")), row[0]))
-    return rows
 
 
 def replay_schools(contests):
-    """Run the school rating engine over the contests (same set as the boards).
+    """Run the school rating engine over the contests (same set as the player board).
 
     Voided contests (``UNRATED_CONTESTS``) are skipped so a leaked-problem board
-    never moves a school's belief, matching the player boards' 口径. Returns
+    never moves a school's belief, matching the player board. Returns
     ``(engine, history)`` where ``history`` maps org -> the school's per-contest
     result rows (newest first) for the 学校成绩 view.
     """
@@ -1358,276 +1213,19 @@ def build_schools(school_engine, min_contests=MIN_RATED_CONTESTS) -> list[dict]:
     ]
 
 
-def _yyyymmdd(iso: str) -> int:
-    """Compact integer date ``YYYYMMDD`` from an ISO start-time string.
-
-    The raw value looks like ``2024-05-12T09:00:00+08:00``; only the leading
-    ``YYYY-MM-DD`` is kept and the dashes dropped, giving a chronologically
-    sortable integer the frontend can range-compare without parsing dates.
-    """
-    return int(iso[:10].replace("-", ""))
-
-
-def _write_skill_leaderboard_paginated(out_dir: str, records) -> int:
-    """Write paginated skill leaderboard data for on-demand loading.
-    
-    Splits each mode/tier/axis combination into pages of 100 players each.
-    Each page is approximately 50-100 KB, dramatically reducing initial load time.
-    The old monolithic per-axis files are kept for backward compatibility.
-    
-    Directory structure:
-        skill-leaderboards/
-            {mode}/{tier}/{axis}/
-                meta.json         # { totalPlayers, totalPages, version }
-                page-1.json       # First 100 players
-                page-2.json       # Next 100 players
-                ...
-    """
-    root = os.path.join(out_dir, "skill-leaderboards")
-    os.makedirs(root, exist_ok=True)
-    file_count = 0
-    
-    for mode in ("all", "official"):
-        for tier in ("overall",):
-            for axis in PROBLEM_TYPE_AXES:
-                # Collect and sort all players for this axis
-                rows = []
-                for record in records.values():
-                    tier_data = (
-                        record.get("skillPanel", {})
-                        .get(mode, {})
-                        .get(tier)
-                    )
-                    if not isinstance(tier_data, Mapping):
-                        continue
-                    metrics = tier_data.get("axes")
-                    if not isinstance(metrics, list):
-                        continue
-                    axis_index = PROBLEM_TYPE_AXES.index(axis)
-                    if axis_index >= len(metrics) or not isinstance(metrics[axis_index], list):
-                        continue
-                    metric = metrics[axis_index]
-                    score = metric[0] if len(metric) > 0 else None
-                    rank_score = metric[9] if len(metric) > 9 else score
-                    if not isinstance(score, (int, float)) or not isinstance(rank_score, (int, float)):
-                        continue
-                    rows.append({
-                        "key": record["key"],
-                        "name": record["name"],
-                        "org": record["org"],
-                        "score": score,
-                        "topPercent": metric[2] if len(metric) > 2 else None,
-                        "grade": metric[3] if len(metric) > 3 else None,
-                        "uniqueProblems": metric[5] if len(metric) > 5 else 0,
-                        "coverage": metric[4] if len(metric) > 4 else 0.0,
-                        "rankScore": rank_score,
-                        "effectiveProblems": metric[11] if len(metric) > 11 else metric[5] if len(metric) > 5 else 0,
-                        "evidenceLevel": metric[13] if len(metric) > 13 else "legacy",
-                        "confidence": metric[12] if len(metric) > 12 else 1.0,
-                    })
-                
-                rows.sort(key=lambda row: (-row["rankScore"], row["key"]))
-                total_players = len(rows)
-                total_pages = (total_players + SKILL_LEADERBOARD_PAGE_SIZE - 1) // SKILL_LEADERBOARD_PAGE_SIZE
-                
-                # Create axis directory
-                axis_dir = os.path.join(root, mode, tier, axis)
-                os.makedirs(axis_dir, exist_ok=True)
-                
-                # Write metadata
-                _dump_json(
-                    os.path.join(axis_dir, "meta.json"),
-                    {
-                        "version": "skill-panel-v5-paginated",
-                        "mode": mode,
-                        "tier": tier,
-                        "axis": axis,
-                        "totalPlayers": total_players,
-                        "totalPages": total_pages,
-                        "pageSize": SKILL_LEADERBOARD_PAGE_SIZE,
-                        "rowFields": list(SKILL_LEADERBOARD_AXIS_FIELDS),
-                    },
-                )
-                file_count += 1
-                
-                # Write paginated data
-                for page_num in range(1, total_pages + 1):
-                    start_idx = (page_num - 1) * SKILL_LEADERBOARD_PAGE_SIZE
-                    end_idx = min(start_idx + SKILL_LEADERBOARD_PAGE_SIZE, total_players)
-                    page_rows = rows[start_idx:end_idx]
-                    
-                    _dump_json(
-                        os.path.join(axis_dir, f"page-{page_num}.json"),
-                        {
-                            "page": page_num,
-                            "rows": [
-                                [row[field] for field in SKILL_LEADERBOARD_AXIS_FIELDS]
-                                for row in page_rows
-                            ],
-                        },
-                    )
-                    file_count += 1
-    
-    return file_count
-
-
-def export_trie_index(records) -> dict:
-    """Build a Trie index for fast player search with Chinese and Pinyin support.
-    
-    Returns a structure ready for JSON export:
-    {
-        "version": "trie-v1",
-        "root": {
-            "children": {"a": {...}, "b": {...}, ...},
-            "results": [...],  # Inline results for short prefixes
-        }
-    }
-    
-    Each node can have:
-    - children: dict mapping next character to child node
-    - results: list of [key, name, org, contests] for terminal/popular prefixes
-    """
-    from .pinyin_simple import pinyin_initials
-    
-    class TrieNode:
-        def __init__(self):
-            self.children = {}
-            self.results = []
-    
-    root = TrieNode()
-    
-    # Collect all players with their search keys
-    players = []
+def build_trends_source(records) -> list[list]:
+    """Keep the last ten official scores for the sparkline, oldest first."""
+    rows = []
     for record in records.values():
-        if record.get("contests", 0) > 0:
-            key = record["key"]
-            name = record["name"]
-            org = record.get("org", "")
-            contests = record["contests"]
-            rating = record.get("rating")
-            
-            players.append({
-                "key": key,
-                "name": name,
-                "org": org,
-                "contests": contests,
-                "rating": rating if rating is not None else -float('inf'),
-            })
-    
-    # Sort by contests (descending), then rating (descending)
-    players.sort(key=lambda x: (x["contests"], x["rating"]), reverse=True)
-    
-    # Build Trie for both Chinese characters and Pinyin
-    MAX_INLINE_RESULTS = 20
-    MAX_PREFIX_DEPTH = 4
-    
-    for player in players:
-        name_lower = player["name"].lower()
-        org_lower = player["org"].lower()
-        
-        # Index by name (Chinese characters)
-        for i in range(len(name_lower)):
-            prefix = name_lower[:i+1]
-            if len(prefix) <= MAX_PREFIX_DEPTH:
-                node = root
-                for char in prefix:
-                    if char not in node.children:
-                        node.children[char] = TrieNode()
-                    node = node.children[char]
-                
-                if len(node.results) < MAX_INLINE_RESULTS:
-                    node.results.append([
-                        player["key"],
-                        player["name"],
-                        player["org"],
-                        player["contests"],
-                    ])
-        
-        # Index by pinyin initials
-        name_pinyin = pinyin_initials(player["name"]).lower()
-        if name_pinyin and len(name_pinyin) <= MAX_PREFIX_DEPTH:
-            node = root
-            for char in name_pinyin:
-                if char not in node.children:
-                    node.children[char] = TrieNode()
-                node = node.children[char]
-            
-            if len(node.results) < MAX_INLINE_RESULTS:
-                node.results.append([
-                    player["key"],
-                    player["name"],
-                    player["org"],
-                    player["contests"],
-                ])
-        
-        # Index by organization
-        for i in range(min(len(org_lower), MAX_PREFIX_DEPTH)):
-            prefix = org_lower[:i+1]
-            node = root
-            for char in prefix:
-                if char not in node.children:
-                    node.children[char] = TrieNode()
-                node = node.children[char]
-            
-            if len(node.results) < MAX_INLINE_RESULTS:
-                node.results.append([
-                    player["key"],
-                    player["name"],
-                    player["org"],
-                    player["contests"],
-                ])
-    
-    # Convert Trie to JSON-serializable dict
-    def node_to_dict(node):
-        result = {}
-        if node.children:
-            result["children"] = {
-                char: node_to_dict(child)
-                for char, child in sorted(node.children.items())
-            }
-        if node.results:
-            result["results"] = node.results
-        return result
-    
-    return {
-        "version": "trie-v1",
-        "maxInlineResults": MAX_INLINE_RESULTS,
-        "maxPrefixDepth": MAX_PREFIX_DEPTH,
-        "totalPlayers": len(players),
-        "root": node_to_dict(root),
-    }
-
-
-def build_period_index(records) -> list[list]:
-    """Per-player official-participation timeline for the 时间段 (period) board.
-
-    The period board answers "who officially competed inside [from, to], and
-    what was their official rating at the end of that window". Both questions are
-    served by a single compact timeline per player: only **official**
-    participations (rows with a non-null ``ratingAfterOfficial`` — a 打星/非正式
-    appearance has none) are kept, as two parallel arrays in chronological order:
-
-    * ``dates``   — ``YYYYMMDD`` ints (ascending; the contest dates)
-    * ``ratings`` — the official-board display rating *after* each of those
-      contests, rounded to one decimal to match the site's ``formatScore``.
-
-    Row form: ``[key, name, org, dates, ratings]``. Players with zero official
-    participations are omitted entirely (they can never appear on this board).
-    The file is loaded lazily, only when the 时间段 tab is opened.
-    """
-    rows: list[list] = []
-    for record in records.values():
-        dates: list[int] = []
-        ratings: list[float] = []
-        for row in record["history"]:
-            rating_official = row.get("ratingAfterOfficial")
-            if rating_official is None:
-                continue
-            dates.append(_yyyymmdd(row["startAt"]))
-            ratings.append(round(rating_official, 1))
-        if not dates:
-            continue
-        rows.append([record["key"], record["name"], record["org"], dates, ratings])
+        ratings = []
+        for event in reversed(record["history"]):
+            value = event.get("ratingAfterOfficial")
+            if value is not None:
+                ratings.append(round(value, 1))
+                if len(ratings) == 10:
+                    break
+        if len(ratings) > 1:
+            rows.append([record["key"], record["org"], ratings[::-1]])
     return rows
 
 
@@ -1662,6 +1260,17 @@ def _display_round(value: float) -> int:
     return math.floor(value + 0.5)
 
 
+def _ranked_players(board):
+    """Use the same displayed-score ties in dossiers and across page boundaries."""
+    previous_score = None
+    for position, row in enumerate(board, start=1):
+        score = _display_round(row["rating"])
+        if score != previous_score:
+            current_rank = position
+            previous_score = score
+        yield row, current_rank
+
+
 def build_leaderboard_assets(board, page_size=LEADERBOARD_PAGE_SIZE):
     """Build metadata, numbered pages, and per-school leaderboard slices.
 
@@ -1673,24 +1282,10 @@ def build_leaderboard_assets(board, page_size=LEADERBOARD_PAGE_SIZE):
     if page_size <= 0:
         raise ValueError("page_size must be positive")
 
-    ranked_rows: list[list] = []
-    previous_score = None
-    current_rank = 0
-    for index, row in enumerate(board):
-        score = _display_round(row["rating"])
-        if previous_score is None or score != previous_score:
-            current_rank = index + 1
-        ranked_rows.append(
-            [
-                row["key"],
-                row["name"],
-                row["org"],
-                row["rating"],
-                row["contests"],
-                current_rank,
-            ]
-        )
-        previous_score = score
+    ranked_rows = [
+        [row["key"], row["name"], row["org"], row["rating"], row["contests"], rank]
+        for row, rank in _ranked_players(board)
+    ]
 
     pages = [
         ranked_rows[start : start + page_size]
@@ -1715,65 +1310,6 @@ def build_leaderboard_assets(board, page_size=LEADERBOARD_PAGE_SIZE):
     return meta, pages, school_rows
 
 
-def build_player_search_shards(records) -> dict[str, list[list]]:
-    """Build compact player shards keyed by name/org prefix-character hash.
-
-    A player is indexed under the normalized first character of both their name
-    and organization. The browser derives the same two-hex md5 shard from the
-    query's first character, then performs the existing substring match inside
-    that much smaller candidate set.
-    """
-    shards: dict[str, list[list]] = {}
-    for record in records.values():
-        row = [
-            record["key"],
-            record["name"],
-            record["org"],
-            record["contests"],
-        ]
-        prefixes = {
-            value.strip().lower()[:1]
-            for value in (record["name"], record["org"])
-            if value and value.strip()
-        }
-        # Multiple prefix characters can hash into the same two-hex bucket; a
-        # per-record set prevents duplicate search results in that collision.
-        for shard in {player_shard(prefix) for prefix in prefixes}:
-            shards.setdefault(shard, []).append(row)
-    for rows in shards.values():
-        rows.sort(key=lambda row: (row[1].lower(), row[2].lower(), row[0]))
-    return shards
-
-
-def export_popular_names(records) -> list[dict]:
-    """Export top 1000 players by contest count for preloading popular names.
-    
-    Returns a list of {key, name, org, contests, rating} sorted by descending
-    contest participation count. Used by the frontend for intelligent preloading
-    of frequently searched players.
-    """
-    # Filter to players with at least one contest
-    candidates = [
-        {
-            "key": record["key"],
-            "name": record["name"],
-            "org": record["org"],
-            "contests": record["contests"],
-            "rating": record.get("rating"),  # May be None for unrated players
-        }
-        for record in records.values()
-        if record["contests"] > 0
-    ]
-    
-    # Sort by contest count (descending), then by rating (descending, nulls last)
-    candidates.sort(
-        key=lambda x: (x["contests"], x["rating"] if x["rating"] is not None else -float('inf')),
-        reverse=True
-    )
-    
-    # Return top 1000
-    return candidates[:1000]
-
 def _dump_json(path: str, obj) -> int:
     """Write ``obj`` as compact UTF-8 JSON; return the byte size written."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1791,9 +1327,9 @@ def _reset_dir(path: str) -> None:
     os.makedirs(path, exist_ok=True)
 
 
-def _write_leaderboard_assets(out_dir: str, kind: str, board) -> int:
+def _write_leaderboard_assets(out_dir: str, board) -> int:
     """Write one leaderboard's metadata, pages, and school hash buckets."""
-    root = os.path.join(out_dir, "leaderboards", kind)
+    root = os.path.join(out_dir, "leaderboards", "official")
     meta, pages, schools = build_leaderboard_assets(board)
     _dump_json(os.path.join(root, "meta.json"), meta)
     file_count = 1
@@ -1885,7 +1421,7 @@ def build_skill_leaderboard_index(records: Mapping[str, Mapping[str, object]]) -
     calibrated lower-bound score and then the stable player key.
     """
 
-    modes = ("all", "official")
+    modes = ("official",)
     has_v2_metrics = any(
         (
             isinstance(metric, (list, tuple)) and len(metric) >= 15
@@ -1895,7 +1431,7 @@ def build_skill_leaderboard_index(records: Mapping[str, Mapping[str, object]]) -
             and ("rankScore" in metric or "effectiveProblems" in metric)
         )
         for record in records.values()
-        for mode_payload in (record.get("skillPanel", {}) or {}).values()
+        for mode_payload in [(record.get("skillPanel") or {}).get("official")]
         if isinstance(mode_payload, Mapping)
         for tier_payload in mode_payload.values()
         if isinstance(tier_payload, Mapping)
@@ -2002,74 +1538,79 @@ def build_skill_leaderboard_index(records: Mapping[str, Mapping[str, object]]) -
 
 
 def _write_skill_leaderboard_assets(out_dir: str, records) -> int:
-    """Write one compact axis board per mode/tier.
-
-    Player shards are intentionally not used for this view: the browser can
-    request exactly the selected axis (usually a few KB) instead of fetching
-    all 256 player shards and sorting tens of thousands of rows on the main
-    thread.
-    """
-    root = os.path.join(out_dir, "skill-leaderboards")
-    os.makedirs(root, exist_ok=True)
+    """Build both the compact and paginated files from one sorted official cohort."""
+    mode, tier = "official", "overall"
+    root = os.path.join(out_dir, "skill-leaderboards", mode, tier)
     file_count = 0
-    for mode in ("all", "official"):
-        for tier in ("overall",):
-            for axis in PROBLEM_TYPE_AXES:
-                rows = []
-                for record in records.values():
-                    tier_data = (
-                        record.get("skillPanel", {})
-                        .get(mode, {})
-                        .get(tier)
-                    )
-                    if not isinstance(tier_data, Mapping):
-                        continue
-                    metrics = tier_data.get("axes")
-                    if not isinstance(metrics, list):
-                        continue
-                    axis_index = PROBLEM_TYPE_AXES.index(axis)
-                    if axis_index >= len(metrics) or not isinstance(metrics[axis_index], list):
-                        continue
-                    metric = metrics[axis_index]
-                    score = metric[0] if len(metric) > 0 else None
-                    rank_score = metric[9] if len(metric) > 9 else score
-                    if not isinstance(score, (int, float)) or not isinstance(rank_score, (int, float)):
-                        continue
-                    rows.append({
-                        "key": record["key"],
-                        "name": record["name"],
-                        "org": record["org"],
-                        "score": score,
-                        "topPercent": metric[2] if len(metric) > 2 else None,
-                        "grade": metric[3] if len(metric) > 3 else None,
-                        "uniqueProblems": metric[5] if len(metric) > 5 else 0,
-                        "coverage": metric[4] if len(metric) > 4 else 0.0,
-                        "rankScore": rank_score,
-                        "effectiveProblems": metric[11] if len(metric) > 11 else metric[5] if len(metric) > 5 else 0,
-                        "evidenceLevel": metric[13] if len(metric) > 13 else "legacy",
-                        "confidence": metric[12] if len(metric) > 12 else 1.0,
-                    })
-                rows.sort(key=lambda row: (-row["rankScore"], row["key"]))
-                # One axis board is the heaviest page payload (a full leaderboard
-                # for the caliber).  Repeating the twelve field names on every
-                # row cost ~59% of the file, so publish the same
-                # ``rowFields`` + array-row layout the combined index uses; the
-                # frontend expands it back into row objects.
-                _dump_json(
-                    os.path.join(root, mode, tier, axis + ".json"),
-                    {
-                        "version": "skill-panel-v4",
-                        "mode": mode,
-                        "tier": tier,
-                        "axis": axis,
-                        "rowFields": list(SKILL_LEADERBOARD_AXIS_FIELDS),
-                        "rows": [
-                            [row[field] for field in SKILL_LEADERBOARD_AXIS_FIELDS]
-                            for row in rows
-                        ],
-                    },
-                )
-                file_count += 1
+    for axis_index, axis in enumerate(PROBLEM_TYPE_AXES):
+        rows = []
+        for record in records.values():
+            tier_data = (
+                record.get("skillPanel", {})
+                .get(mode, {})
+                .get(tier)
+            )
+            if not isinstance(tier_data, Mapping):
+                continue
+            metrics = tier_data.get("axes")
+            if not isinstance(metrics, list):
+                continue
+            if axis_index >= len(metrics) or not isinstance(metrics[axis_index], list):
+                continue
+            metric = metrics[axis_index]
+            score = metric[0] if len(metric) > 0 else None
+            rank_score = metric[9] if len(metric) > 9 else score
+            if not isinstance(score, (int, float)) or not isinstance(rank_score, (int, float)):
+                continue
+            rows.append({
+                "key": record["key"],
+                "name": record["name"],
+                "org": record["org"],
+                "score": score,
+                "topPercent": metric[2] if len(metric) > 2 else None,
+                "grade": metric[3] if len(metric) > 3 else None,
+                "uniqueProblems": metric[5] if len(metric) > 5 else 0,
+                "coverage": metric[4] if len(metric) > 4 else 0.0,
+                "rankScore": rank_score,
+                "effectiveProblems": metric[11] if len(metric) > 11 else metric[5] if len(metric) > 5 else 0,
+                "evidenceLevel": metric[13] if len(metric) > 13 else "legacy",
+                "confidence": metric[12] if len(metric) > 12 else 1.0,
+            })
+        rows.sort(key=lambda row: (-row["rankScore"], row["key"]))
+        for position, row in enumerate(rows, 1):
+            if position == 1 or row["rankScore"] != rows[position - 2]["rankScore"]:
+                rank = position
+            row["rank"] = rank
+        packed = [[row[field] for field in SKILL_LEADERBOARD_AXIS_FIELDS] for row in rows]
+        fields = {
+            "mode": mode,
+            "tier": tier,
+            "axis": axis,
+            "rowFields": list(SKILL_LEADERBOARD_AXIS_FIELDS),
+        }
+        _dump_json(
+            os.path.join(root, axis + ".json"),
+            {"version": "skill-panel-v6-ranked", **fields, "rows": packed},
+        )
+        axis_dir = os.path.join(root, axis)
+        size = SKILL_LEADERBOARD_PAGE_SIZE
+        _dump_json(
+            os.path.join(axis_dir, "meta.json"),
+            {
+                "version": "skill-panel-v6-ranked",
+                **fields,
+                "totalPlayers": len(packed),
+                "totalPages": (len(packed) + size - 1) // size,
+                "pageSize": size,
+            },
+        )
+        file_count += 2
+        for page, start in enumerate(range(0, len(packed), size), start=1):
+            _dump_json(
+                os.path.join(axis_dir, f"page-{page}.json"),
+                {"page": page, "rows": packed[start : start + size]},
+            )
+            file_count += 1
     return file_count
 
 
@@ -2135,20 +1676,17 @@ def write_bundle(
     records,
     engine,
     official_board=None,
-    main_board=None,
     schools=None,
     school_history=None,
-    predictions=None,
+    predictions=None,  # Deprecated keyword retained for older export callers.
     problem_manifest=None,
     data_source=None,
 ):
     """Write the entire contract bundle under ``out_dir``. Returns file count.
 
     Leaderboards are written as metadata + 100-row pages + school hash buckets.
-    Player search is independently prefix-sharded, so neither feature downloads
-    the former multi-megabyte global indexes. ``main_board`` is the
-    all-participation board (rebuilt from ``engine`` when omitted);
-    ``official_board`` is the official-only board.
+    Search and recent trends are compact build inputs. Vite generates the
+    browser indexes and popular subset from the same official leaderboard.
     """
     os.makedirs(out_dir, exist_ok=True)
     file_count = 0
@@ -2157,18 +1695,17 @@ def write_bundle(
     rated_players = sum(
         1 for r in records.values() if len(r["history"]) >= MIN_RATED_CONTESTS
     )
-    predictions = predictions or []
     meta = {
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "engine": ENGINE,
         "ratingCutoff": engine.cutoff.isoformat() if engine.cutoff else None,
         "schoolEngine": "school-v2-seasonal",
+        "playerShardDigits": PLAYER_SHARD_HEX_LEN,
         "counts": {
             "contests": len(contest_docs),
             "archiveContests": sum(bool(doc.get("archiveOnly")) for doc in contest_docs),
             "players": len(records),
             "ratedPlayers": rated_players,
-            "predictions": len(predictions),
         },
     }
     if isinstance(problem_manifest, Mapping):
@@ -2224,46 +1761,15 @@ def write_bundle(
     )
     file_count += 1
 
-    # search/players/<prefix-hash>.json. Reset generated shards first so a data
-    # shrink cannot leave stale candidates from an older export.
-    search_root = os.path.join(out_dir, "search", "players")
-    _reset_dir(search_root)
-    for shard, rows in build_player_search_shards(records).items():
-        _dump_json(os.path.join(search_root, shard + ".json"), rows)
-        file_count += 1
+    _dump_json(os.path.join(out_dir, "search-source.json"), build_search_source(records))
+    _dump_json(os.path.join(out_dir, "trends-source.json"), build_trends_source(records))
+    file_count += 2
 
-    # search-index/popular-names.json: Top 1000 players by contest count
-    search_index_dir = os.path.join(out_dir, "search-index")
-    popular_names = export_popular_names(records)
-    _dump_json(os.path.join(search_index_dir, "popular-names.json"), popular_names)
-    file_count += 1
-
-    # Phase 3: Trie index for fast prefix search with pinyin support
-    trie_data = export_trie_index(records)
-    _dump_json(os.path.join(search_index_dir, "trie-meta.json"), trie_data)
-    file_count += 1
-
-
-    # Delete superseded monolithic indexes when exporting over an older bundle.
-    for legacy_name in (
-        "players-index.json",
-        "leaderboard.json",
-        "leaderboard_official.json",
-    ):
-        legacy_path = os.path.join(out_dir, legacy_name)
-        if os.path.isfile(legacy_path):
-            os.remove(legacy_path)
-
-    # period-index.json (official-participation timelines for the 时间段 board)
-    _dump_json(
-        os.path.join(out_dir, "period-index.json"), build_period_index(records)
-    )
-    file_count += 1
-
-    # players/<shard>.json (256 buckets)
+    # players/<shard>.json (4096 buckets)
+    _reset_dir(os.path.join(out_dir, "players"))
     shards: dict[str, dict] = {}
     for key, record in records.items():
-        shards.setdefault(player_shard(key), {})[key] = record
+        shards.setdefault(profile_shard(key), {})[key] = record
     for shard, bucket in shards.items():
         _dump_json(os.path.join(out_dir, "players", shard + ".json"), bucket)
         file_count += 1
@@ -2271,26 +1777,15 @@ def write_bundle(
     # Paged leaderboards. Reset the root to avoid stale high-numbered pages or
     # schools when the source dataset shrinks between deployments.
     _reset_dir(os.path.join(out_dir, "leaderboards"))
-    if main_board is None:
-        main_board = build_leaderboard(engine)
-    file_count += _write_leaderboard_assets(out_dir, "all", main_board)
-
-    if official_board is not None:
-        file_count += _write_leaderboard_assets(
-            out_dir, "official", official_board
-        )
+    if official_board is None:
+        official_board = build_leaderboard(engine)
+    file_count += _write_leaderboard_assets(out_dir, official_board)
 
     # Independent problem-type axis boards.  This must be emitted after player
     # records are compacted so the wire format stays exactly in sync with the
-    # player detail decoder.
+    # player detail decoder. Clear obsolete modes and pages on re-export.
+    _reset_dir(os.path.join(out_dir, "skill-leaderboards"))
     file_count += _write_skill_leaderboard_assets(out_dir, records)
-    # Phase 2: Paginated skill leaderboards for on-demand loading
-    file_count += _write_skill_leaderboard_paginated(out_dir, records)
-    
-    # The per-axis files above replace the legacy 88 MB combined index.
-    legacy = os.path.join(out_dir, "skill-leaderboards", "index.json")
-    if os.path.isfile(legacy):
-        os.remove(legacy)
 
     # schools.json (season-weighted school ranking)
     if schools is not None:
@@ -2299,6 +1794,7 @@ def write_bundle(
 
     # school-history/<shard>.json (per-school 学校成绩 rows, sharded by md5(org))
     if school_history is not None:
+        _reset_dir(os.path.join(out_dir, "school-history"))
         shards: dict[str, dict] = {}
         for org, rows in school_history.items():
             shards.setdefault(player_shard(org), {})[org] = rows
@@ -2307,21 +1803,6 @@ def write_bundle(
                 os.path.join(out_dir, "school-history", shard + ".json"), bucket
             )
             file_count += 1
-
-    # Upcoming-contest predictions. Reset generated details so removing a
-    # roster specification cannot leave a stale public page behind.
-    prediction_root = os.path.join(out_dir, "predictions")
-    _reset_dir(prediction_root)
-    prediction_index = []
-    for document in predictions:
-        prediction_index.append(prediction_index_entry(document))
-        _dump_json(
-            os.path.join(prediction_root, document["slug"] + ".json"),
-            document,
-        )
-        file_count += 1
-    _dump_json(os.path.join(out_dir, "predictions-index.json"), prediction_index)
-    file_count += 1
 
     return file_count
 
@@ -2383,22 +1864,21 @@ def run(args) -> int:
         flush=True,
     )
 
-    predictions = PredictionSnapshots(PREDICTION_SPECS)
+    medal_contest_ids = collect_medal_contest_ids(args.data, load.contests)
     contest_docs, players, engine = replay_and_collect(
         load.contests,
         args.data,
-        predictions=predictions,
+        medal_contest_ids=medal_contest_ids,
         problem_manifest=problem_manifest,
         problem_catalog=problem_catalog,
     )
 
-    print(f"All-participation replay and item calibration: {time.perf_counter() - started:.2f}s", flush=True)
+    print(f"Official replay and item calibration: {time.perf_counter() - started:.2f}s", flush=True)
 
     # Tiered gold/silver/bronze medals, re-derived read-only from the raw srk
     # standings. Reuse the existing LoadResult so medals share the pipeline's
     # scan, dedup, and coverage decisions instead of re-loading from disk.
     medals = collect_medals(args.data, min_coverage=args.min_coverage, load_result=load)
-    medal_contest_ids = collect_medal_contest_ids(args.data, load.contests)
     medalists = sum(1 for tally in medals.values() if _compact_medals(tally))
     print(f"Collected medals for {medalists} medalists.", flush=True)
     print(
@@ -2406,68 +1886,16 @@ def run(args) -> int:
         flush=True,
     )
 
-    # Second board: replay again counting only official participation (打星 /
-    # official:false teams treated as absent -- no field, no rank, no score). The
-    # same replay collects each player's per-contest official perf/rating and the
-    # per-contest official team docs, so the player and contest pages can render
-    # the official-only 口径.
-    (
-        official_history,
-        official_contest_teams,
-        official_contest_metrics,
-        engine_official,
-    ) = replay_official(load.contests, medal_contest_ids=medal_contest_ids, predictions=predictions)
-    official_board = build_leaderboard(engine_official)
-    main_board = build_leaderboard(engine)
+    official_board = build_leaderboard(engine)
     print(f"Official-only board: {len(official_board)} rated players.", flush=True)
 
-    prediction_medal_cache = {}
-
-    def prediction_medal_history(included_contest_ids):
-        if included_contest_ids not in prediction_medal_cache:
-            prediction_medal_cache[included_contest_ids] = collect_medals(
-                args.data,
-                min_coverage=args.min_coverage,
-                load_result=load,
-                included_contest_ids=included_contest_ids,
-            )
-        return prediction_medal_cache[included_contest_ids]
-
-    prediction_docs = predictions.documents(
-        load.contests,
-        medals=medals,
-        medal_history_provider=prediction_medal_history,
-    )
-    print(f"Upcoming predictions: {len(prediction_docs)} contest(s).", flush=True)
-
-    # Precompute each player's standings on both boards so the player page renders
-    # its rank/rating without downloading the (multi-MB) leaderboards.
-    board_ranks = {
-        "all": {row["key"]: i + 1 for i, row in enumerate(main_board)},
-        "official": {row["key"]: i + 1 for i, row in enumerate(official_board)},
-        "officialRating": {row["key"]: row["rating"] for row in official_board},
-    }
+    board_ranks = {row["key"]: rank for row, rank in _ranked_players(official_board)}
 
     # 学校榜: Season-weighted school rating over the same contest set,
     # plus each school's per-contest results for the 学校成绩 view.
     school_engine, school_history = replay_schools(load.contests)
     schools = build_schools(school_engine)
     print(f"School board: {len(schools)} rated schools.", flush=True)
-
-    # Merge the official-only per-team fields into each contest doc's teams, so the
-    # contest page's 仅正式 view can render official ranks / predictions / perf. A
-    # 打星 team has no official entry -> its *Official fields stay null.
-    for doc in contest_docs:
-        off_teams = official_contest_teams.get(doc["slug"], {})
-        doc["contestMetrics"] = official_contest_metrics.get(doc["slug"])
-        for i, team in enumerate(doc["teams"]):
-            o = off_teams.get(i)
-            team["predictedRankOfficial"] = o["predictedRank"] if o else None
-            team["perfOfficial"] = o["perf"] if o else None
-            team["preRatingOfficial"] = o["preRating"] if o else None
-            team["muDeltaOfficial"] = o["muDelta"] if o else None
-            team["rankOfficial"] = o["rank"] if o else None
-            team["knownMembersOfficial"] = o["knownMembers"] if o else None
 
     archive_docs = build_archive_contest_docs(load, args.data, problem_manifest, problem_catalog)
     contest_docs.extend(archive_docs)
@@ -2478,7 +1906,6 @@ def run(args) -> int:
         players,
         engine,
         medals=medals,
-        official_history=official_history,
         board_ranks=board_ranks,
         problem_types_version=problem_manifest.get("version"),
     )
@@ -2489,10 +1916,8 @@ def run(args) -> int:
         records,
         engine,
         official_board=official_board,
-        main_board=main_board,
         schools=schools,
         school_history=school_history,
-        predictions=prediction_docs,
         problem_manifest=problem_manifest,
         data_source={
             "repository": "https://github.com/algoux/srk-collection.git",

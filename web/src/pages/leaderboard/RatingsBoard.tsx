@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { pageWindow, readPage } from '../../lib/paging'
 import { Standings } from './Standings'
 import { Caret } from '../../components/ui'
 import {
@@ -15,13 +16,7 @@ import { PageJump } from './PageJump'
 
 const PAGE_SIZE = 30
 
-interface RatingsBoardProps {
-  /** Official-only caliber (打星/非正式 excluded) vs the all-participation board. */
-  official: boolean
-}
-
 interface MetaLoadState {
-  official: boolean
   data?: LeaderboardMeta
   error?: string
 }
@@ -37,32 +32,30 @@ interface RowsLoadState {
  * browser fetches only the current 100-row page or one small school hash bucket.
  * Every row already carries its global rank from the exporter.
  */
-export function RatingsBoard({ official }: RatingsBoardProps) {
+export function RatingsBoard() {
   const { page, org, setPage, setOrg } = useLeaderboardParams()
 
   const [metaLoad, setMetaLoad] = useState<MetaLoadState | null>(null)
   const [rowsLoad, setRowsLoad] = useState<RowsLoadState | null>(null)
-  const meta = metaLoad?.official === official ? (metaLoad.data ?? null) : null
-  const metaError =
-    metaLoad?.official === official ? (metaLoad.error ?? null) : null
+  const meta = metaLoad?.data ?? null
+  const metaError = metaLoad?.error ?? null
 
   useEffect(() => {
     let active = true
-    getLeaderboardMeta(official)
+    getLeaderboardMeta()
       .then((data) => {
-        if (active) setMetaLoad({ official, data })
+        if (active) setMetaLoad({ data })
       })
       .catch((err: unknown) => {
         if (active)
           setMetaLoad({
-            official,
             error: err instanceof Error ? err.message : '榜单数据加载失败',
           })
       })
     return () => {
       active = false
     }
-  }, [official])
+  }, [])
 
   const schoolOptions = useMemo<SchoolOption[]>(
     () =>
@@ -80,13 +73,11 @@ export function RatingsBoard({ official }: RatingsBoardProps) {
   const total = org ? schoolCount ?? 0 : (meta?.total ?? 0)
   const sourcePageSize = meta?.pageSize ?? 100
   const pageSize = PAGE_SIZE
-  const totalPages = Math.max(1, Math.ceil(total / pageSize))
-  const clampedPage = Math.min(Math.max(1, page), totalPages)
-  const start = (clampedPage - 1) * pageSize
-  const sourcePage = Math.floor(start / sourcePageSize) + 1
-  const sourceOffset = start % sourcePageSize
+  const range = useMemo(() => pageWindow(total, page, pageSize, sourcePageSize),
+    [total, page, pageSize, sourcePageSize])
+  const { totalPages, page: clampedPage, start, pages: sourcePages } = range
   const invalidSchool = Boolean(org && meta && schoolCount === 0)
-  const loadKey = JSON.stringify([official, org, clampedPage, pageSize, sourcePage])
+  const loadKey = JSON.stringify([org, clampedPage, pageSize, sourcePageSize])
   const rows = invalidSchool
     ? []
     : rowsLoad?.key === loadKey
@@ -95,23 +86,15 @@ export function RatingsBoard({ official }: RatingsBoardProps) {
   const rowsError = rowsLoad?.key === loadKey ? (rowsLoad.error ?? null) : null
   const error = metaError ?? rowsError
   const pageRows = rows ?? []
-  const crossesPage = sourceOffset + pageRows.length > sourcePageSize
-  const sourcePages = crossesPage ? [sourcePage, sourcePage + 1] : [sourcePage]
 
   useEffect(() => {
     if (!meta || invalidSchool) return
     let active = true
     const load = org
-      ? getLeaderboardSchool(official, org).then((schoolRows) =>
+      ? getLeaderboardSchool(org).then((schoolRows) =>
           schoolRows.slice(start, start + pageSize),
         )
-      : (sourceOffset + pageSize <= sourcePageSize || sourcePage * sourcePageSize >= total
-          ? getLeaderboardPage(official, sourcePage)
-          : Promise.all([
-              getLeaderboardPage(official, sourcePage),
-              getLeaderboardPage(official, sourcePage + 1),
-            ]).then(([current, next]) => [...current, ...next])
-        ).then((sourceRows) => sourceRows.slice(sourceOffset, sourceOffset + pageSize))
+      : readPage(range, getLeaderboardPage)
     load
       .then((data) => {
         if (active) setRowsLoad({ key: loadKey, data })
@@ -126,7 +109,7 @@ export function RatingsBoard({ official }: RatingsBoardProps) {
     return () => {
       active = false
     }
-  }, [meta, official, org, invalidSchool, start, pageSize, sourcePage, sourceOffset, sourcePageSize, total, clampedPage, loadKey])
+  }, [meta, org, invalidSchool, start, pageSize, range, loadKey])
 
   return (
     <>
@@ -154,7 +137,7 @@ export function RatingsBoard({ official }: RatingsBoardProps) {
         </div>
       ) : (
         <>
-          <Standings rows={pageRows} board={official ? 'official' : 'all'} onSchool={setOrg}
+          <Standings rows={pageRows} onSchool={setOrg}
             pages={org ? null : sourcePages}
             empty={org ? `${org} 暂无上榜选手。` : '暂无上榜选手。'} />
 

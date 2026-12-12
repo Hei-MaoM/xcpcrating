@@ -7,7 +7,7 @@
 ## 核心特点
 
 - 按规范化的 `姓名@学校` 识别选手，**个人积分**直接采用 `blend-v2` 的预测分。
-- **正式参赛榜**排除打星队后重排名次，**全部参赛榜**纳入打星队。两榜独立计算。
+- **选手榜**只统计正式参赛，排除打星队和无提交队伍后重排名次。单场比赛结果仍可查看打星队的原始成绩。
 - **赛前预测**按比赛日冻结个人分，汇总为队伍分并预测排名。
 - **题型十三维面板**跟踪每位选手在 13 种题型上的能力分布。
 
@@ -35,7 +35,7 @@ pip install -r requirements.txt -e .
 # 1. 导出前端数据（从历史榜单回放计算积分）
 python -m xcpc_rating.export_web \
   --data vendor/srk-collection/official \
-  --out web/public/data
+  --out web/.snapshot
 
 # 2. 启动前端预览
 cd web
@@ -51,6 +51,7 @@ npm run dev
 # 构建前端静态文件
 cd web
 npm run build
+npm run verify:data
 
 # 产物位于 web/dist/，可直接部署到任何静态托管服务
 ```
@@ -87,12 +88,12 @@ xcpcrating/
 
 ## 选手评分（blend-v2）
 
-正式参赛榜与 BlendRating v2.0 冻结模型对齐。两榜共用 [冻结参数](src/xcpc_rating/engines/blend_v2.json)，各自回放比赛，独立维护基础期望、个人历史和学校先验。
+正式参赛榜使用 BlendRating v2.0 的[冻结参数](src/xcpc_rating/engines/blend_v2.json)，按时间顺序回放一次，维护基础期望、个人历史和学校先验。
 
 ### 榜单与赛前预测
 
 - **榜单**以最新比赛日的次日零点（北京时间）为计算时点，只纳入在此之前开赛的比赛。
-- **赛前预测**按北京时间划分比赛日。两榜各自冻结同日所有场次的赛前分，只使用当日零点前开赛的比赛记录。
+- **赛前预测**按北京时间划分比赛日。同日所有场次统一冻结赛前分，只使用当日零点前开赛的比赛记录。
 - **队伍分**按归一化 LSE400 计算，即 `400 × log10(mean(10^(R_i / 400)))`。只取已有个人分 R 的队员，按未舍入的队伍分降序排名。全队缺分时不参与预测排名。
 
 ### 个人分 R
@@ -208,7 +209,13 @@ python -m xcpc_rating validate --data vendor/srk-collection/official
 
 ### 数据契约
 
-前端数据格式定义在 `web/public/data/README.md`，修改导出器时请保持兼容性。
+### 前端数据快照
+
+本地使用 Node 22.12+。`npm run dev` 和 `npm run build` 优先读取 `web/.snapshot/`。没有本地导出时会读取仓库已有的 `web/public/data/`。设置 `XCPC_DATA_DIR` 可指定一份完整导出，路径相对于 `web/`，也支持绝对路径。更换数据后重新启动开发服务。`public/preview-data/` 不会自动覆盖正式数据。
+
+- `src/xcpc_rating/export_web.py` 导出正式榜、带全局名次的维度榜、三位选手分片、学校数据、比赛和搜索与走势原始数据。学校分片仍使用两位。
+- `web/snapshot.ts` 生成首页摘要、搜索索引、近十场走势、比赛分页和紧凑题库，并把内容版本写入 `data/manifest.json`。构建支持仓库中的旧快照，不修改输入文件。
+- `web/src/lib/requests.ts` 按版本请求数据，合并并发请求并限制各类缓存大小。`npm run verify:data` 校验 `dist/` 中的数据，校验失败会阻止 Pages 上传。
 
 ## 许可证
 

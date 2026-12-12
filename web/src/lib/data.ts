@@ -3,24 +3,18 @@
  * cached fetch layer. The exporter (`src/xcpc_rating/export_web.py`) is the
  * single source of truth for these field names — this file must not drift.
  *
- * The site presents two leaderboards produced by the single scoring rule (the
- * BlendRating v2): an all-participation board and an official-only board.
+ * BlendRating v2 scores only official participation.
  *
  * All assets live under `<base>/data/`. Vite's `import.meta.env.BASE_URL`
  * resolves the configured `base: './'` correctly for both Pages and local
  * static serving.
  */
 
+import { DataError, fetchJson, snapshot } from './requests'
 import { shardForKey } from './md5'
-import { decodeSkillLeaderboardRows } from './skillLeaderboardCodec'
-import {
-  decodePlayerSearchRows,
-  filterPlayerSearchEntries,
-  looksLikePinyinQuery,
-  playerSearchShard,
-  type PlayerSearchEntry,
-  type PlayerSearchRow,
-} from './search'
+import { contestPagePath, displayTeam, unpackProblems, unpackTable, type ContestSummary, type Table } from './tables'
+import type { Directory } from './search'
+export { clearDataCache, dataUrl, DataError, fetchJson } from './requests'
 
 /* ------------------------------------------------------------------ *
  * meta.json
@@ -39,6 +33,8 @@ export interface Meta {
   /** Provenance only ("blend-v2"); never shown in the UI. */
   engine: string
   counts: MetaCounts
+  skillAxes: { key: SkillAxisKey; label: string }[]
+  playerShardDigits?: number
   skillScoreScale?: 'rating' | 'percent'
   dataSource?: {
     repository: string
@@ -117,6 +113,7 @@ export interface ContestIndexEntry {
  * ------------------------------------------------------------------ */
 
 export interface TeamMember {
+  hasProfile?: boolean
   key: string
   name: string
 }
@@ -149,9 +146,8 @@ export interface ContestTeam {
    */
   muDelta: number | null
   /**
-   * Official-only 口径 counterparts (field excludes 打星 teams). Null for a 打星
-   * team, which the 仅正式 view hides. The contest page swaps to these when the
-   * 仅正式 caliber is active.
+   * Official scores, also supported by older exports. Starred teams
+   * have no prediction or rating.
    */
   predictedRankOfficial: number | null
   perfOfficial: number | null
@@ -236,17 +232,9 @@ export interface PlayerHistoryEntry {
   teamName: string
   rank: number
   teamCount: number
-  /**
-   * Whether the player was officially ranked here (false = 打星 / 非正式). Drives
-   * the 正式参赛 view: a starred row is still shown, but its score columns render
-   * "—". Defaults to true when absent (older export).
-   */
+  /** False for starred appearances in older exports. */
   official: boolean
-  /**
-   * Whether this contest counted toward the all-participation ladder. A gated-out
-   * (display-only) contest is unrated; its score columns render "—". Defaults to
-   * true when absent.
-   */
+  /** Unrated contests do not move the player's rating. */
   rated: boolean
   /** Whether this contest counted toward the official-only ladder. */
   ratedOfficial: boolean
@@ -278,7 +266,6 @@ export interface PlayerDetail {
   /** Display ladder rating; null when unrated or not yet exported. */
   rating: number | null
   /** Precomputed standings (so the player page needs no leaderboard fetch). */
-  allRank: number | null
   officialRank: number | null
   officialRating: number | null
   /**
@@ -349,7 +336,6 @@ export interface PlayerPanelTier {
 export type PlayerPanelMode = Partial<Record<MedalTier | PanelScope, PlayerPanelTier>>
 
 export interface PlayerPanel {
-  all: PlayerPanelMode
   official: PlayerPanelMode
 }
 
@@ -378,7 +364,6 @@ export type PlayerPanelTierRaw = [
 export type PlayerPanelModeRaw = Partial<Record<MedalTier | PanelScope, PlayerPanelTierRaw>>
 
 export interface PlayerPanelRaw {
-  all: PlayerPanelModeRaw
   official: PlayerPanelModeRaw
 }
 
@@ -509,7 +494,6 @@ export interface PlayerSkillTier {
 export type PlayerSkillMode = Partial<Record<MedalTier | PanelScope, PlayerSkillTier>>
 
 export interface PlayerSkillPanel {
-  all: PlayerSkillMode
   official: PlayerSkillMode
 }
 
@@ -550,7 +534,6 @@ export interface PlayerSkillTierRaw {
 export type PlayerSkillModeRaw = Partial<Record<MedalTier | PanelScope, PlayerSkillTierRaw>>
 
 export interface PlayerSkillPanelRaw {
-  all: PlayerSkillModeRaw
   official: PlayerSkillModeRaw
 }
 
@@ -669,23 +652,21 @@ export function decodePlayerPanel(
   raw: PlayerPanelRaw | PlayerPanel | undefined,
 ): PlayerPanel | undefined {
   if (!raw) return undefined
-  const result: PlayerPanel = { all: {}, official: {} }
-  for (const mode of ['all', 'official'] as const) {
-    for (const tier of ['overall', ...MEDAL_TIER_ORDER] as const) {
-      const value = raw[mode]?.[tier]
-      if (!value) continue
-      result[mode][tier] = Array.isArray(value)
-        ? decodePanelTier(value as PlayerPanelTierRaw)
-        : (value as PlayerPanelTier)
-    }
-    // Legacy bundles only contain tiered panels. Keep the page usable until
-    // the next export writes a true cross-tier overall aggregate.
-    if (!result[mode].overall) {
-      const fallback = result[mode].regional ?? result[mode].final ?? result[mode].invitational ?? result[mode].provincial
-      if (fallback) result[mode].overall = fallback
-    }
+  const official: PlayerPanelMode = {}
+  for (const tier of ['overall', ...MEDAL_TIER_ORDER] as const) {
+    const value = raw.official?.[tier]
+    if (!value) continue
+    official[tier] = Array.isArray(value)
+      ? decodePanelTier(value as PlayerPanelTierRaw)
+      : (value as PlayerPanelTier)
   }
-  return result
+  // Legacy bundles only contain tiered panels. Keep the page usable until
+  // the next export writes a true cross-tier overall aggregate.
+  if (!official.overall) {
+    const fallback = official.regional ?? official.final ?? official.invitational ?? official.provincial
+    if (fallback) official.overall = fallback
+  }
+  return { official }
 }
 
 /** Expand a compact problem-type skill panel, tolerating legacy absence. */
@@ -693,21 +674,19 @@ export function decodePlayerSkillPanel(
   raw: PlayerSkillPanelRaw | PlayerSkillPanel | undefined,
 ): PlayerSkillPanel | undefined {
   if (!raw) return undefined
-  const result: PlayerSkillPanel = { all: {}, official: {} }
-  for (const mode of ['all', 'official'] as const) {
-    for (const tier of ['overall', ...MEDAL_TIER_ORDER] as const) {
-      const value = raw[mode]?.[tier]
-      if (!value) continue
-      result[mode][tier] = Array.isArray((value as PlayerSkillTierRaw).axes)
-        ? decodeSkillTier(value as PlayerSkillTierRaw)
-        : (value as PlayerSkillTier)
-    }
-    if (!result[mode].overall) {
-      const fallback = result[mode].regional ?? result[mode].final ?? result[mode].invitational ?? result[mode].provincial
-      if (fallback) result[mode].overall = fallback
-    }
+  const official: PlayerSkillMode = {}
+  for (const tier of ['overall', ...MEDAL_TIER_ORDER] as const) {
+    const value = raw.official?.[tier]
+    if (!value) continue
+    official[tier] = Array.isArray((value as PlayerSkillTierRaw).axes)
+      ? decodeSkillTier(value as PlayerSkillTierRaw)
+      : (value as PlayerSkillTier)
   }
-  return result
+  if (!official.overall) {
+    const fallback = official.regional ?? official.final ?? official.invitational ?? official.provincial
+    if (fallback) official.overall = fallback
+  }
+  return { official }
 }
 
 /** Normalize a raw shard player so every nullable field is present as number|null. */
@@ -715,7 +694,6 @@ function normalizePlayerDetail(raw: PlayerDetailRaw): PlayerDetail {
   return {
     ...raw,
     rating: nullableNumber(raw.rating),
-    allRank: nullableNumber(raw.allRank),
     officialRank: nullableNumber(raw.officialRank),
     officialRating: nullableNumber(raw.officialRating),
     skillPanel: decodePlayerSkillPanel(raw.skillPanel),
@@ -752,15 +730,6 @@ function normalizeContestTeam(raw: ContestTeam): ContestTeam {
     muDeltaOfficial: nullableNumber(raw.muDeltaOfficial),
     rankOfficial: nullableNumber(raw.rankOfficial),
     knownMembersOfficial: nullableNumber(raw.knownMembersOfficial),
-  }
-}
-
-/** Normalize every team in a freshly fetched contest detail. */
-function normalizeContestDetail(raw: ContestDetail): ContestDetail {
-  return {
-    ...raw,
-    teams: raw.teams.map(normalizeContestTeam),
-    problems: Array.isArray(raw.problems) ? raw.problems : undefined,
   }
 }
 
@@ -837,102 +806,19 @@ export interface SchoolResultRow {
 }
 
 /* ------------------------------------------------------------------ *
- * Fetch layer with in-memory caching
- * ------------------------------------------------------------------ */
-
-/** Base path for all data assets, honoring vite `base`. */
-export function dataUrl(path: string): string {
-  const base = import.meta.env.BASE_URL || './'
-  const trimmed = base.endsWith('/') ? base : `${base}/`
-  return new URL(`${trimmed}data/${path}`, document.baseURI).href
-}
-
-/**
- * Promise-level cache: storing the Promise (not the resolved value) collapses
- * concurrent requests for the same resource into a single network fetch.
- */
-const cache = new Map<string, Promise<unknown>>()
-const MAX_CACHED_PLAYER_SHARDS = 8
-
-function isPlayerShardPath(path: string): boolean {
-  return path.startsWith('players/') && path.endsWith('.json')
-}
-
-function trimPlayerShardCache(): void {
-  let playerShardCount = 0
-  for (const key of cache.keys()) {
-    if (isPlayerShardPath(key)) playerShardCount += 1
-  }
-  while (playerShardCount > MAX_CACHED_PLAYER_SHARDS) {
-    const oldest = Array.from(cache.keys()).find(isPlayerShardPath)
-    if (!oldest) return
-    cache.delete(oldest)
-    playerShardCount -= 1
-  }
-}
-
-class DataError extends Error {
-  readonly path: string
-  readonly status?: number
-
-  constructor(message: string, path: string, status?: number) {
-    super(message)
-    this.name = 'DataError'
-    this.path = path
-    this.status = status
-  }
-}
-
-async function fetchJson<T>(path: string): Promise<T> {
-  const cached = cache.get(path)
-  if (cached) return cached as Promise<T>
-
-  const promise = (async () => {
-    let response: Response
-    try {
-      response = await fetch(dataUrl(path))
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : '网络请求失败'
-      throw new DataError(`数据加载失败：${message}`, path)
-    }
-
-    if (!response.ok) {
-      throw new DataError(
-        `数据加载失败（HTTP ${response.status}）`,
-        path,
-        response.status,
-      )
-    }
-
-    try {
-      return (await response.json()) as T
-    } catch {
-      throw new DataError('数据解析失败：响应不是合法 JSON', path)
-    }
-  })()
-
-  // Cache the in-flight promise; evict on failure so retries can re-fetch.
-  cache.set(path, promise)
-  // Player shards are large and user navigation can touch many of them. Keep
-  // only a small hot set so a long browsing session does not retain hundreds
-  // of megabytes of parsed JSON.
-  if (isPlayerShardPath(path)) trimPlayerShardCache()
-  promise.catch(() => {
-    if (cache.get(path) === promise) cache.delete(path)
-  })
-  return promise
-}
-
-/** Reset the cache (test/debug aid). */
-export function clearDataCache(): void {
-  cache.clear()
-}
-
-export { DataError }
-
-/* ------------------------------------------------------------------ *
  * Public API
  * ------------------------------------------------------------------ */
+
+export interface HomeSummary {
+  generatedAt: string
+  counts: { players: number; schools: number; contests: number }
+  contests: Pick<ContestIndexEntry, 'slug' | 'title' | 'category' | 'startAt' | 'teamCount'>[]
+  schools: Pick<SchoolRow, 'org' | 'rating'>[]
+}
+
+export function getHome(): Promise<HomeSummary> {
+  return fetchJson('home.json')
+}
 
 export function getMeta(): Promise<Meta> {
   return fetchJson<Meta>('meta.json')
@@ -1047,7 +933,7 @@ export function validProblemTitle(
 
 /** Full problem index, including rows the explorer hides. */
 export function getAllProblemsIndex(): Promise<ProblemIndexRow[]> {
-  return fetchJson<ProblemIndexRow[]>('problems-index.json')
+  return fetchJson<Parameters<typeof unpackProblems>[0]>('problems-index.json').then(unpackProblems)
 }
 
 /** Load the flat problem index used by the problem browser filters.
@@ -1063,117 +949,42 @@ export function getProblemsIndex(): Promise<ProblemIndexRow[]> {
   )
 }
 
-export async function getContest(slug: string): Promise<ContestDetail> {
-  const raw = await fetchJson<ContestDetail>(`contests/${slug}.json`)
-  return normalizeContestDetail(raw)
+export function getContest(slug: string): Promise<ContestSummary> {
+  return fetchJson(`contests/${slug}/meta.json`)
 }
 
-function leaderboardRoot(official: boolean): string {
-  return `leaderboards/${official ? 'official' : 'all'}`
+export async function getContestTeams(contest: ContestSummary, official: boolean, page: number) {
+  if (!(official ? contest.officialCount : contest.allCount)) return []
+  const separate = official && contest.officialCount !== contest.allCount
+  const table = await fetchJson<Table>(contestPagePath(contest.slug, separate, page))
+  return unpackTable<ContestTeam>(table).map(row => displayTeam(normalizeContestTeam(row), official))
 }
 
-export function getLeaderboardMeta(official = false): Promise<LeaderboardMeta> {
-  return fetchJson<LeaderboardMeta>(`${leaderboardRoot(official)}/meta.json`)
+const leaderboardRoot = 'leaderboards/official'
+
+export function getLeaderboardMeta(): Promise<LeaderboardMeta> {
+  return fetchJson<LeaderboardMeta>(`${leaderboardRoot}/meta.json`)
 }
 
 /** Load exactly one 100-row leaderboard page. */
-export async function getLeaderboardPage(
-  official: boolean,
-  page: number,
-): Promise<LeaderboardRow[]> {
+export async function getLeaderboardPage(page: number): Promise<LeaderboardRow[]> {
   const rows = await fetchJson<LeaderboardRowRaw[]>(
-    `${leaderboardRoot(official)}/pages/${page}.json`,
+    `${leaderboardRoot}/pages/${page}.json`,
   )
   return rows.map(decodeLeaderboardRow)
 }
 
 /** Load one school's complete board slice; rows retain their global ranks. */
-export async function getLeaderboardSchool(
-  official: boolean,
-  org: string,
-): Promise<LeaderboardRow[]> {
+export async function getLeaderboardSchool(org: string): Promise<LeaderboardRow[]> {
   const bucket = await fetchJson<Record<string, LeaderboardRowRaw[]>>(
-    `${leaderboardRoot(official)}/schools/${shardForKey(org)}.json`,
+    `${leaderboardRoot}/schools/${shardForKey(org)}.json`,
   )
   return (bucket[org] ?? []).map(decodeLeaderboardRow)
 }
 
-/**
- * 解码后的分片缓存。**这层缓存是搜索速度的关键。**
- *
- * `decodePlayerSearchRows` 内部要对每一行算 `pinyinInitials(name)` 和
- * `pinyinInitials(org)`，也就是每行几百次 `Intl.Collator.compare`。
- * 13.7 万行全部解码一次大约几千万次比较，全在主线程上。
- *
- * `fetchJson` 已经缓存了网络层，但**解码结果没有被缓存**，于是原来每次按键
- * （去抖 180ms）都把 256 个分片重新解码一遍 —— 那是"搜索特别慢"的主因。
- * 这里缓存 Promise，连并发去重也一并解决了。
- */
-const playerShardCache = new Map<string, Promise<PlayerSearchEntry[]>>()
-
-function loadPlayerShard(shard: string): Promise<PlayerSearchEntry[]> {
-  const cached = playerShardCache.get(shard)
-  if (cached) return cached
-  const pending = fetchJson<PlayerSearchRow[]>(`search/players/${shard}.json`)
-    .then(decodePlayerSearchRows)
-    .catch((error: unknown) => {
-      // 失败不要缓存，否则一个 404 会永久钉住这个分片
-      playerShardCache.delete(shard)
-      throw error
-    })
-  playerShardCache.set(shard, pending)
-  return pending
-}
-
-//: 拼音兜底要扫的分片顺序与批大小。
-//: 分批而不是一次发 256 个请求：常见的拼音查询在前几批就能凑够结果，
-//: 这样首屏拉的数据从 9.2 MB 降到几百 KB，而且每批之间都能检查是否已经够了。
-const ALL_SHARDS = Array.from({ length: 256 }, (_, index) =>
-  index.toString(16).padStart(2, '0'),
-)
-const FALLBACK_BATCH = 16
-const FALLBACK_LIMIT = 6
-
-/** Load the candidate shard selected by the query, with a pinyin fallback. */
-export async function getPlayerSearchPrefix(
-  query: string,
-): Promise<PlayerSearchEntry[]> {
-  const shard = playerSearchShard(query)
-  if (!shard) return []
-  const needle = query.trim().toLowerCase()
-  try {
-    const direct = await loadPlayerShard(shard)
-    if (!looksLikePinyinQuery(query) || needle.length > 6) return direct
-
-    const directHits = filterPlayerSearchEntries(direct, needle, FALLBACK_LIMIT)
-    if (directHits.length > 0) return direct
-
-    // 拼音首字母和"姓名第一个字"不是同一个分片键，所以命中不了。
-    // 只在短字母查询落空时才付这个代价，并且按批扫描、够了就停。
-    const hits: PlayerSearchEntry[] = []
-    const seen = new Set<string>()
-    for (let start = 0; start < ALL_SHARDS.length && hits.length < FALLBACK_LIMIT; start += FALLBACK_BATCH) {
-      const batch = ALL_SHARDS.slice(start, start + FALLBACK_BATCH)
-      const loaded = await Promise.all(
-        batch.map((candidate) =>
-          loadPlayerShard(candidate).catch(() => [] as PlayerSearchEntry[]),
-        ),
-      )
-      for (const entries of loaded) {
-        for (const entry of entries) {
-          if (seen.has(entry.key) || !entry.hay.includes(needle)) continue
-          seen.add(entry.key)
-          hits.push(entry)
-          if (hits.length >= FALLBACK_LIMIT) break
-        }
-        if (hits.length >= FALLBACK_LIMIT) break
-      }
-    }
-    return hits
-  } catch (error: unknown) {
-    if (error instanceof DataError && error.status === 404) return []
-    throw error
-  }
+/** Shared by global search, school standings and the school picker. */
+export function getSearchDirectory(): Promise<Directory> {
+  return fetchJson<Directory>('search/directory-v1.json')
 }
 
 /** The 学校榜 (school ranking), ordered by conservative rating descending. */
@@ -1195,12 +1006,12 @@ export async function getSchoolHistory(org: string): Promise<SchoolResultRow[]> 
 }
 
 /**
- * Resolve a single player by key. Internally derives the md5 shard (first two
+ * Resolve a single player by key. Internally derives the md5 shard (first three
  * hex chars), loads that shard once (cached), then indexes into it. Throws a
  * DataError if the key is absent from its shard.
  */
 export async function getPlayer(key: string): Promise<PlayerDetail> {
-  const shard = shardForKey(key)
+  const shard = shardForKey(key, snapshot?.playerShardDigits)
   const data = await fetchJson<PlayerShard>(`players/${shard}.json`)
   const detail = data[key]
   if (!detail) {
@@ -1209,16 +1020,9 @@ export async function getPlayer(key: string): Promise<PlayerDetail> {
   return normalizePlayerDetail(detail)
 }
 
-/** Minimal player row used by the on-demand problem-type leaderboard. */
-export interface SkillLeaderboardPlayerData {
-  key: string
-  name: string
-  org: string
-  skillPanel?: PlayerSkillPanel
-}
-
 /** One precomputed row from a single problem-type leaderboard. */
 export interface SkillLeaderboardIndexRow {
+  rank?: number
   key: string
   name: string
   org: string
@@ -1235,7 +1039,7 @@ export interface SkillLeaderboardIndexRow {
 
 export interface SkillLeaderboardIndex {
   version: string
-  mode: 'all' | 'official'
+  mode: 'official'
   tier: MedalTier | PanelScope
   axis: SkillAxisKey
   rows: SkillLeaderboardIndexRow[]
@@ -1250,49 +1054,6 @@ export interface SkillLeaderboardIndex {
  */
 export { decodeSkillLeaderboardRows } from './skillLeaderboardCodec'
 
-/** Load one precomputed axis board; unlike the legacy fallback this is one small request. */
-export function getSkillLeaderboardIndex(
-  mode: 'all' | 'official',
-  tier: MedalTier | PanelScope,
-  axis: SkillAxisKey,
-): Promise<SkillLeaderboardIndex> {
-  return fetchJson<SkillLeaderboardIndex & { rowFields?: unknown }>(
-    `skill-leaderboards/${mode}/${tier}/${axis}.json`,
-  )
-    .then(decodeSkillLeaderboardRows)
-    .catch((error) => {
-      if (tier !== 'overall') throw error
-      return fetchJson<SkillLeaderboardIndex & { rowFields?: unknown }>(
-        `skill-leaderboards/${mode}/regional/${axis}.json`,
-      ).then(decodeSkillLeaderboardRows)
-    })
-}
-
-/**
- * Load the skill-bearing player shards for the optional global leaderboard.
- *
- * The current static contract has no separate skill index, so this is an
- * explicit on-demand fallback. Missing legacy shards are ignored; callers can
- * present an unavailable state when no shard contains a skill panel.
- */
-export async function getSkillLeaderboardPlayers(): Promise<SkillLeaderboardPlayerData[]> {
-  const shards = Array.from({ length: 256 }, (_, index) =>
-    index.toString(16).padStart(2, '0'),
-  )
-  const results = await Promise.allSettled(
-    shards.map((shard) => fetchJson<PlayerShard>(`players/${shard}.json`)),
-  )
-  const players: SkillLeaderboardPlayerData[] = []
-  for (const result of results) {
-    if (result.status !== 'fulfilled') continue
-    for (const [key, raw] of Object.entries(result.value)) {
-      const skillPanel = decodePlayerSkillPanel(raw.skillPanel)
-      if (!skillPanel) continue
-      players.push({ key, name: raw.name, org: raw.org, skillPanel })
-    }
-  }
-  return players
-}
 export function getTrendFile(file: string): Promise<Record<string, number[]>> {
   return fetchJson(`trends/${file}.json`)
 }

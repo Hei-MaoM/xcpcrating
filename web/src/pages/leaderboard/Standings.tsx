@@ -24,15 +24,13 @@ function Sparkline({ scores }: { scores?: number[] }) {
 interface Props {
   rows: LeaderboardRow[]
   onSchool: (org: string) => void
-  board: 'official' | 'all'
   pages: number[] | null
   empty: string
 }
-export function Standings({ rows, onSchool, board, pages, empty }: Props) {
-  const official = board === 'official'
+export function Standings({ rows, onSchool, pages, empty }: Props) {
   const [trends, setTrends] = useState<Trends>({})
   const files = pages ? pages.map(page => `page-${page}`) : [...new Set(rows.map(r => `group-${trendGroup(r.org)}`))]
-  const request = official ? files.join(',') : ''
+  const request = files.join(',')
   useEffect(() => {
     if (!request) return
     let active = true
@@ -46,11 +44,11 @@ export function Standings({ rows, onSchool, board, pages, empty }: Props) {
       <th>排名</th><th>选手</th><th className="org-col">学校</th>
       <th className="right">参赛场次</th>
       <th className="right rating-col" aria-sort="descending">Rating <Icon name="down" size={14} /></th>
-      {official && <th className="trend-col" title="最近 10 场正式比赛的赛后积分">近期走势</th>}
+      <th className="trend-col" title="最近 10 场正式比赛的赛后积分">近期走势</th>
       <th aria-label="查看选手" />
     </tr></thead>
     <tbody>{rows.map(r => {
-      const url = `/player/${encodeURIComponent(r.key)}${board === 'all' ? '?board=all' : ''}`
+      const url = `/player/${encodeURIComponent(r.key)}`
       return <tr key={r.key} className="row-link">
         <td><Rank value={r.rank} /></td>
         <td><Link className="identity" to={url}>
@@ -59,13 +57,13 @@ export function Standings({ rows, onSchool, board, pages, empty }: Props) {
         <td className="org-col">{r.org ? <button className="school-link" onClick={() => onSchool(r.org)} title={`筛选${r.org}`}>{r.org}</button> : '—'}</td>
         <td className="right muted">{r.contests}</td>
         <td className="right"><span className="score-strong">{formatScoreInt(r.rating)}</span></td>
-        {official && <td className="trend-col"><Link className="trend-link" to={url} tabIndex={-1} aria-label={`查看${r.name}的积分历史`}>
+        <td className="trend-col"><Link className="trend-link" to={url} tabIndex={-1} aria-label={`查看${r.name}的积分历史`}>
           <Sparkline scores={trends[r.key]} />
-        </Link></td>}
+        </Link></td>
         <td><Caret dir="right" size={14} /></td>
       </tr>
     })}
-    {!rows.length && <tr><td colSpan={official ? 7 : 6} className="center dim">{empty}</td></tr>}
+    {!rows.length && <tr><td colSpan={7} className="center dim">{empty}</td></tr>}
     </tbody>
   </table>
 }

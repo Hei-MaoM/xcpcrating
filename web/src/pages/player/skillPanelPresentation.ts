@@ -3,11 +3,6 @@ import { SKILL_AXIS_ORDER } from '../../lib/data'
 
 export type SkillAxisState = 'ready' | 'missing'
 
-/** Resolve the panel mode from the dossier's existing board caliber switch. */
-export function skillPanelMode(official: boolean): 'all' | 'official' {
-  return official ? 'official' : 'all'
-}
-
 /**
  * Keep the top one percent actionable: rounded percentiles collapse several
  * leaders to the same value, so use the exact competition rank when it is
@@ -24,17 +19,6 @@ export function formatSkillPercent(
     return `第 ${Math.round(rank)} 名`
   }
   return `同级前 ${value.toFixed(value < 1 ? 2 : 1)}%`
-}
-
-/** Stable message for absent contracts versus a player without a computed panel. */
-export function skillPanelEmptyMessage(
-  hasPanelContract: boolean,
-  official: boolean,
-): string {
-  if (!hasPanelContract) {
-    return '当前数据包尚未包含题型能力统计，重新导出 2023 年以来的题型 manifest 后即可显示。'
-  }
-  return `该选手暂无可用于题型能力统计的${official ? '正式参赛' : '全部参赛'}记录。`
 }
 
 /** Distinguish an absent axis from one with a computed metric. */

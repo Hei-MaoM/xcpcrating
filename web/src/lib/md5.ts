@@ -1,8 +1,7 @@
 /*
  * Minimal MD5 implementation (RFC 1321), UTF-8 aware.
  *
- * Why hand-rolled: the player shard is `md5(key)` first 2 hex chars, computed by
- * the Python exporter as `hashlib.md5(key.encode("utf-8")).hexdigest()[:2]`.
+ * School files use two hex digits and profile files use the snapshot width.
  * The browser SubtleCrypto digest API does not offer MD5, so we need a small,
  * dependency-free implementation that produces a byte-identical hex digest for
  * the same UTF-8 input. Used only for shard routing, never for security.
@@ -197,6 +196,6 @@ export function md5Hex(input: string): string {
 }
 
 /** Shard a player key the same way the Python exporter does. */
-export function shardForKey(key: string): string {
-  return md5Hex(key).slice(0, 2)
+export function shardForKey(key: string, digits = 2): string {
+  return md5Hex(key).slice(0, digits)
 }

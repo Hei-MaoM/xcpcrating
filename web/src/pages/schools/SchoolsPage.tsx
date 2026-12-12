@@ -5,7 +5,8 @@ import { Caret, SearchIcon } from '../../components/ui'
 import { getSchools, type SchoolRow } from '../../lib/data'
 import { formatScoreInt } from '../../lib/format'
 import { tiedRanks } from '../../lib/rank'
-import { useDebounce } from '../../lib/useDebounce'
+import { filterSchools } from '../../lib/search'
+import { useSearchDirectory } from '../../lib/useSearch'
 
 const PAGE_SIZE = 30
 
@@ -28,7 +29,7 @@ function withRank(board: SchoolRow[]): RankedSchool[] {
  * 学校榜: season-weighted school standings.
  * Ranks are full-board positions (so a name search shows a school's real
  * standing, not a re-rank); clicking a school opens the player board filtered to
- * that school. A debounced name search narrows the ~1.4k schools client-side.
+ * that school. A name search narrows the ~1.4k schools client-side.
  */
 export default function SchoolsPage() {
   const navigate = useNavigate()
@@ -37,7 +38,8 @@ export default function SchoolsPage() {
   const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(1)
-  const term = useDebounce(query.trim(), 180)
+  const term = query.trim()
+  const { directory } = useSearchDirectory(Boolean(term))
 
   useEffect(() => {
     let active = true
@@ -56,9 +58,8 @@ export default function SchoolsPage() {
   const filtered = useMemo<RankedSchool[]>(() => {
     if (!rows) return []
     if (!term) return rows
-    const needle = term.toLowerCase()
-    return rows.filter((r) => r.org.toLowerCase().includes(needle))
-  }, [rows, term])
+    return filterSchools(rows, term, directory)
+  }, [rows, term, directory])
 
   const total = filtered.length
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
@@ -82,7 +83,7 @@ export default function SchoolsPage() {
                 setQuery(e.target.value)
                 setPage(1) // a new query re-shapes the result set → first page
               }}
-              placeholder="搜索学校…"
+              placeholder="学校名称、简称或拼音"
               aria-label="搜索学校"
               disabled={rows === null}
             />

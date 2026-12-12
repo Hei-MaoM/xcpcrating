@@ -12,7 +12,7 @@ import {
 } from '../../lib/data'
 import { GradeBadge } from '../../components/ui/GradeBadge'
 import { radarPointString, radarPoints } from './radarGeometry'
-import { formatSkillPercent, skillAxisRating, skillAxisStatus, skillPanelMode, skillRadarScale, sortSkillAxes } from './skillPanelPresentation'
+import { formatSkillPercent, skillAxisRating, skillAxisStatus, skillRadarScale, sortSkillAxes } from './skillPanelPresentation'
 import './player-metrics.css'
 
 const TIER_ORDER: readonly PanelScope[] = ['overall']
@@ -170,9 +170,8 @@ function SkillTierCard({
   )
 }
 
-export function PlayerSkillPanel({ player, official }: { player: PlayerDetail; official: boolean }) {
-  const mode = skillPanelMode(official)
-  const panels = player.skillPanel?.[mode]
+export function PlayerSkillPanel({ player }: { player: PlayerDetail }) {
+  const panels = player.skillPanel?.official
   const hasData = TIER_ORDER.some((tier) => Boolean(panels?.[tier]))
   return (
     <section className="wrap skill-panel" aria-labelledby="skill-panel-title">
@@ -181,7 +180,7 @@ export function PlayerSkillPanel({ player, official }: { player: PlayerDetail; o
           <span id="skill-panel-title" className="eyebrow">题型能力十三维</span>
           <RuleDraw className="section-label__rule" />
         </div>
-        <p className="skill-panel__caption">已更新标签的题目 · 按题目预期通过率校准 · 当前为{official ? '正式参赛' : '全部参赛'}口径</p>
+        <p className="skill-panel__caption">已更新标签的题目 · 按题目预期通过率校准 · 仅统计正式参赛</p>
       </div>
       {hasData ? (
         <div className="skill-panel__grid">

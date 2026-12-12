@@ -20,19 +20,9 @@ export default function RulesPage() {
           <RuleDraw className="section-label__rule" />
         </div>
         <p className="rules-lead">
-          两榜共用 <b>blend-v2</b> 的冻结参数，各自独立计算基础期望、个人历史和学校先验。
-          只有在计算时点之前开赛的比赛才会纳入。
+          个人积分只统计正式参赛。每场比赛排除打星队和没有提交的队伍后，按正式队伍重新排名。
+          打星场次不计入选手的参赛次数、积分和题型能力统计。
         </p>
-        <div className="rules-grid">
-          <div className="spec-card">
-            <h4 className="spec-card__h">正式参赛（默认）</h4>
-            <p className="spec-card__p">排除打星队，按正式参赛队伍重排名次。选手的打星场次不计入个人历史。</p>
-          </div>
-          <div className="spec-card">
-            <h4 className="spec-card__h">全部参赛</h4>
-            <p className="spec-card__p">打星队也参与排名和计分。同一位选手在两榜的积分可能不同。</p>
-          </div>
-        </div>
 
         <p className="formula-cap">① 个人分如何计算</p>
         <div className="formula-stack">
@@ -59,7 +49,7 @@ export default function RulesPage() {
 
         <p className="formula-cap">② 赛前如何预测队伍排名</p>
         <p className="rules-lead">
-          两榜按北京时间划分比赛日，分别冻结赛前个人分。<strong>同日各场只使用当天零点前的比赛记录</strong>，当天赛果不影响当天的预测。
+          按北京时间划分比赛日，冻结赛前个人分。<strong>同日各场只使用当天零点前的比赛记录</strong>，当天赛果不影响当天的预测。
           用归一化 LSE400 聚合个人分，按未舍入的队伍分从高到低排名。
         </p>
         <div className="formula-stack">

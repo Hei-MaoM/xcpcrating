@@ -1,15 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import type { ContestSummary } from '../../lib/tables'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   getContest,
   type ContestProblem,
-  type ContestDetail,
+  getContestTeams,
   type ContestMetrics,
   type ContestStrengthScores,
   type ContestTeam,
 } from '../../lib/data'
 import {
-  contestXCPCRatingReview,
   formatReviewRho,
   type ContestReviewScore,
 } from '../../lib/review'
@@ -24,8 +24,6 @@ import { categoryLabel } from './categories'
 import { SETTER_GROUPS, findSetterByContestId } from '../setters/settersPresentation'
 
 type ContestTab = 'results' | 'prediction'
-
-const ROWS_PER_PAGE = 100
 
 function isContestTab(value: string | null): value is ContestTab {
   return value === 'results' || value === 'prediction'
@@ -42,13 +40,15 @@ function MemberList({ members }: { members: ContestTeam['members'] }) {
     <span className="dim members">
       {members.map((m, i) => (
         <span key={m.key}>
-          <Link
-            to={`/player/${encodeURIComponent(m.key)}`}
-            onClick={(e) => e.stopPropagation()}
-            style={{ color: 'inherit' }}
-          >
-            {m.name}
-          </Link>
+          {m.hasProfile === false ? m.name : (
+            <Link
+              to={`/player/${encodeURIComponent(m.key)}`}
+              onClick={(e) => e.stopPropagation()}
+              style={{ color: 'inherit' }}
+            >
+              {m.name}
+            </Link>
+          )}
           {i < members.length - 1 ? '、' : ''}
         </span>
       ))}
@@ -369,65 +369,50 @@ export default function ContestDetailPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
 
-  const [contest, setContest] = useState<ContestDetail | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
+  const [summary, setSummary] = useState<ContestSummary>()
+  const [failure, setFailure] = useState<{ key: string; message: string }>()
+  const contest = summary?.slug === slug ? summary : undefined
   const tab: ContestTab = isContestTab(searchParams.get('tab'))
     ? (searchParams.get('tab') as ContestTab)
     : 'results'
-  // Scoring caliber: 全部 (default) shows the full standings; 仅正式 hides 打星
-  // teams and recomputes rank / prediction / perf over the official subset.
-  const board: 'all' | 'official' =
-    searchParams.get('board') === 'official' ? 'official' : 'all'
-  const isOfficial = board === 'official'
-
-  const viewKey = `${slug ?? ''}|${tab}|${board}`
-  const [page, setPage] = useState(1)
-
-  // Reset state when slug changes
-  useEffect(() => {
-    setContest(null) // eslint-disable-line react-hooks/set-state-in-effect
-    setError(null)
-  }, [slug])
-
-  // Reset page when view changes
-  useEffect(() => {
-    setPage(1) // eslint-disable-line react-hooks/set-state-in-effect
-  }, [viewKey])
+  // Raw results include starred teams. Predictions always use official ranks.
+  const isOfficial = tab === 'prediction' || searchParams.get('board') !== 'all'
+  const viewKey = `${slug ?? ''}|${tab}|${isOfficial}`
+  const [position, setPosition] = useState({ viewKey, page: 1 })
+  const [result, setResult] = useState<{ key: string; rows: ContestTeam[] }>()
+  const total = contest ? (isOfficial ? contest.officialCount : contest.allCount) : 0
+  const pageSize = contest?.pageSize ?? 100
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const clampedPage = position.viewKey === viewKey ? Math.min(position.page, totalPages) : 1
+  const setPage = (page: number) => setPosition({ viewKey, page })
+  const start = (clampedPage - 1) * pageSize
+  const key = `${viewKey}|${clampedPage}`
+  const pageRows = result?.key === key ? result.rows : []
+  const error = failure && (failure.key === key || failure.key === slug) ? failure.message : null
 
   useEffect(() => {
     if (!slug) return
-    let cancelled = false
-    getContest(slug)
-      .then((data) => !cancelled && setContest(data))
-      .catch((err: unknown) => !cancelled && setError(err instanceof Error ? err.message : '加载失败'))
-    return () => {
-      cancelled = true
-    }
+    let live = true
+    getContest(slug).then(data => {
+      if (live) { setSummary(data); setFailure(undefined) }
+    }).catch((err: Error) => {
+      if (live) setFailure({ key: slug, message: err.message })
+    })
+    return () => { live = false }
   }, [slug])
 
+  useEffect(() => {
+    if (!contest) return
+    let live = true
+    getContestTeams(contest, isOfficial, clampedPage).then(rows => {
+      if (live) { setResult({ key, rows }); setFailure(undefined) }
+    }).catch((err: Error) => {
+      if (live) setFailure({ key, message: err.message })
+    })
+    return () => { live = false }
+  }, [contest, key, isOfficial, clampedPage])
+
   const setter = contest ? findSetterByContestId(SETTER_GROUPS, contest.id) : null
-  const allTeams = useMemo(() => contest?.teams ?? [], [contest])
-  const review = useMemo(() => contestXCPCRatingReview(allTeams), [allTeams])
-  // In 仅正式 mode, drop 打星 teams and swap each row's rank / prediction / perf /
-  // preRating / muDelta to the official-only fields so the tables render unchanged.
-  const teams = useMemo<ContestTeam[]>(() => {
-    if (!isOfficial) return allTeams
-    return allTeams
-      .filter((t) => t.official)
-      .map((t) => ({
-        ...t,
-        rank: t.rankOfficial ?? t.rank,
-        perf: t.perfOfficial,
-        preRating: t.preRatingOfficial,
-        muDelta: t.muDeltaOfficial,
-        predictedRank: t.predictedRankOfficial,
-      }))
-  }, [allTeams, isOfficial])
-  const totalPages = Math.max(1, Math.ceil(teams.length / ROWS_PER_PAGE))
-  const clampedPage = Math.min(Math.max(1, page), totalPages)
-  const start = (clampedPage - 1) * ROWS_PER_PAGE
-  const pageRows = useMemo(() => teams.slice(start, start + ROWS_PER_PAGE), [teams, start])
 
   function setTab(next: ContestTab) {
     const params = new URLSearchParams(searchParams)
@@ -439,7 +424,7 @@ export default function ContestDetailPage() {
 
   function selectBoard(next: 'all' | 'official') {
     const params = new URLSearchParams(searchParams)
-    if (next === 'official') params.set('board', 'official')
+    if (next === 'all') params.set('board', 'all')
     else params.delete('board')
     setSearchParams(params)
   }
@@ -488,7 +473,7 @@ export default function ContestDetailPage() {
             <span>{formatDate(contest.startAt)}</span>
             <span className="dotsep">·</span>
             <span>
-              {isOfficial ? `${teams.length} 支正式队伍` : `${contest.teamCount} 支队伍`}
+              {isOfficial ? `${total} 支正式队伍` : `${contest.teamCount} 支队伍`}
             </span>
             {setter ? (
               <>
@@ -513,7 +498,7 @@ export default function ContestDetailPage() {
         </section>
       ) : null}
 
-      <ContestProblemsTable problems={contest.problems} review={review} />
+      <ContestProblemsTable problems={contest.problems} review={contest.review} />
 
       <section className="wrap">
         <div className="detail-toolbar">
@@ -535,36 +520,38 @@ export default function ContestDetailPage() {
               预测
             </button>
           </div>
-          <div className="caliber">
-            <span className="caliber__label">计分口径</span>
-            <div className="caliber__set" role="tablist" aria-label="计分口径">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={!isOfficial}
-                className={`caliber__tab ${!isOfficial ? 'is-active' : ''}`}
-                onClick={() => selectBoard('all')}
-              >
-                全部
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={isOfficial}
-                className={`caliber__tab ${isOfficial ? 'is-active' : ''}`}
-                onClick={() => selectBoard('official')}
-              >
-                仅正式
-              </button>
+          {tab === 'results' && (
+            <div className="caliber">
+              <span className="caliber__label">参赛队伍</span>
+              <div className="caliber__set" role="tablist" aria-label="参赛队伍">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!isOfficial}
+                  className={`caliber__tab ${!isOfficial ? 'is-active' : ''}`}
+                  onClick={() => selectBoard('all')}
+                >
+                  含打星
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isOfficial}
+                  className={`caliber__tab ${isOfficial ? 'is-active' : ''}`}
+                  onClick={() => selectBoard('official')}
+                >
+                  仅正式
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </section>
 
       <section className="wrap" style={{ paddingTop: 8, paddingBottom: 72 }}>
         <div className="board-card" style={{ marginTop: 18 }} key={tab}>
           <div className="tabpane table-scroll">
-            {tab === 'results' ? (
+            {result?.key !== key ? <div className="state" role="status">正在加载队伍…</div> : tab === 'results' ? (
               <ResultsTable teams={pageRows} />
             ) : (
               <PredictionsTable teams={pageRows} />
@@ -592,11 +579,11 @@ export default function ContestDetailPage() {
           </p>
         ) : null}
 
-        {teams.length > ROWS_PER_PAGE ? (
+        {total > pageSize && result?.key === key ? (
           <div className="pager">
             <span>
               第 <span className="tnum">{start + 1}–{start + pageRows.length}</span> 项，共{' '}
-              <span className="tnum">{teams.length}</span> 项
+              <span className="tnum">{total}</span> 项
             </span>
             <div className="pager__ctrl">
               <button

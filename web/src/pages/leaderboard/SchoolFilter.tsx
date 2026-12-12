@@ -1,10 +1,9 @@
 import { Icon } from '../../components/ui/Icon'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Caret, SearchIcon } from '../../components/ui'
-import {
-  filterSchoolOptions,
-  type SchoolOption,
-} from './schools'
+import type { SchoolOption } from './schools'
+import { filterSchools } from '../../lib/search'
+import { useSearchDirectory } from '../../lib/useSearch'
 
 interface SchoolFilterProps {
   /** Currently selected school org, or null for "all schools". */
@@ -43,9 +42,10 @@ export function SchoolFilter({ value, options, onChange, disabled }: SchoolFilte
     if (open) inputRef.current?.focus()
   }, [open])
 
+  const { directory } = useSearchDirectory(open)
   const filtered = useMemo(
-    () => filterSchoolOptions(options, query),
-    [options, query],
+    () => filterSchools(options, query, directory),
+    [options, query, directory],
   )
   const term = query.trim()
   const showAll = term === '' || ALL_LABEL.includes(term)
@@ -80,9 +80,10 @@ export function SchoolFilter({ value, options, onChange, disabled }: SchoolFilte
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索学校…"
+              placeholder="学校名称、简称或拼音"
               aria-label="搜索学校"
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
                 if (e.key === 'Enter' && filtered.length) pick(filtered[0].org)
                 if (e.key === 'Escape') {
                   setOpen(false)

@@ -1,25 +1,13 @@
-import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { getContestsIndex, getSchools, type ContestIndexEntry, type SchoolRow } from '../../lib/data'
+import type { HomeSummary } from '../../lib/data'
 import { Icon } from '../../components/ui/Icon'
 import { formatDate, formatScoreInt } from '../../lib/format'
 import { categoryLabel } from '../contests/categories'
 import { tiedRanks } from '../../lib/rank'
 import { Rank } from './Rank'
 
-export function BoardAside() {
-  const [contests, setContests] = useState<ContestIndexEntry[]>([])
-  const [schools, setSchools] = useState<SchoolRow[]>([])
-  useEffect(() => {
-    let active = true
-    getContestsIndex().then(items => {
-      if (active) setContests([...items].sort((a, b) => Date.parse(b.startAt) - Date.parse(a.startAt)).slice(0, 5))
-    }).catch(() => {})
-    getSchools().then(items => {
-      if (active) setSchools(items.slice(0, 5))
-    }).catch(() => {})
-    return () => { active = false }
-  }, [])
+export function BoardAside({ home }: { home?: HomeSummary }) {
+  const { contests = [], schools = [] } = home ?? {}
   const ranks = tiedRanks(schools.map(s => s.rating))
   return <aside className="board-aside">
     <Link className="guide" to="/rules">

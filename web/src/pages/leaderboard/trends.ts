@@ -7,9 +7,10 @@ export function trendGroup(org: string) {
 }
 
 export type Trends = Record<string, number[]>
-export function packTrends(rows: [string, string, string, number[], number[]][]) {
+export function packTrends(rows: ([string, string, string, number[], number[]] | [string, string, number[]])[]) {
   const groups = Array.from({ length: 64 }, (): Trends => Object.create(null))
-  for (const [key, , org, , scores] of rows) {
+  for (const row of rows) {
+    const [key, org, scores] = row.length === 3 ? row : [row[0], row[2], row[4]]
     if (scores.length > 1) groups[trendGroup(org)][key] = scores.slice(-10)
   }
   return groups

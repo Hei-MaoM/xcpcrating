@@ -1,353 +1,168 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import {
-  getContestsIndex,
-  getPlayerSearchPrefix,
-  getSchools,
-  type ContestIndexEntry,
-  type SchoolRow,
-} from '../../lib/data'
-import {
-  filterPlayerSearchEntries,
-  type PlayerSearchEntry,
-} from '../../lib/search'
-import { useDebounce } from '../../lib/useDebounce'
-import { pinyinInitials } from '../../lib/pinyin'
+import { searchDirectory, type SearchHit } from '../../lib/search'
+import { usePlayerSearch, useSearchDirectory } from '../../lib/useSearch'
+import { Icon } from './Icon'
 import { SearchIcon } from './primitives'
-import { shouldLoadSearchIndexes } from './searchPresentation'
-import { searchCache } from '../../lib/searchCache'
+import './search.css'
 
-const DEBOUNCE_MS = 180
-const MAX_PER_GROUP = 6
+const labels = { all: '全部', player: '选手', school: '学校', contest: '比赛' }
+const icons = { player: 'users', school: 'school', contest: 'trophy' } as const
+type Scope = keyof typeof labels
+const scopes = Object.keys(labels) as Scope[]
+const examples = ['北大', 'jly', '清华 王', '杭州 ICPC']
+const hitKey = (hit: SearchHit) => `${hit.kind}:${hit.id}`
 
-interface PlayerHit {
-  kind: 'player'
-  key: string
-  title: string
-  meta: string
+function Highlight({ text, query }: { text: string; query: string }) {
+  const words = query.split(/[\s@,，]+/).filter(Boolean).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  if (!words.length) return text
+  return text.split(new RegExp(`(${words.join('|')})`, 'ig')).map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part)
 }
 
-interface SchoolHit {
-  kind: 'school'
-  org: string
-  title: string
-  meta: string
-}
-
-interface ContestHit {
-  kind: 'contest'
-  slug: string
-  title: string
-  meta: string
-}
-
-type Hit = SchoolHit | PlayerHit | ContestHit
-
-interface SearchSchool {
-  org: string
-  rating: number
-  contests: number
-  hay: string
-}
-interface SearchContest {
-  slug: string
-  title: string
-  category: string
-  hay: string
-}
-
-function toSearchSchool(s: SchoolRow): SearchSchool {
-  return { org: s.org, rating: s.rating, contests: s.contests, hay: `${s.org} ${pinyinInitials(s.org)}`.toLowerCase() }
-}
-function toSearchContest(c: ContestIndexEntry): SearchContest {
-  return { slug: c.slug, title: c.title, category: c.category, hay: `${c.title}${c.category}${pinyinInitials(c.title)}${pinyinInitials(c.category)}`.toLowerCase() }
-}
-
-function matchSchools(schools: SearchSchool[], q: string): SchoolHit[] {
-  const hits: SchoolHit[] = []
-  for (const s of schools) {
-    if (s.hay.includes(q)) {
-      hits.push({
-        kind: 'school',
-        org: s.org,
-        title: s.org,
-        meta: `学校 · ${Math.round(s.rating)} 分 · ${s.contests} 场`,
-      })
-      if (hits.length >= MAX_PER_GROUP) break
-    }
-  }
-  return hits
-}
-
-function matchContests(contests: SearchContest[], q: string): ContestHit[] {
-  const hits: ContestHit[] = []
-  for (const c of contests) {
-    if (c.hay.includes(q)) {
-      hits.push({ kind: 'contest', slug: c.slug, title: c.title, meta: c.category })
-      if (hits.length >= MAX_PER_GROUP) break
-    }
-  }
-  return hits
-}
-
-/**
- * Module-level singleton for preloading popular names.
- * Ensures we only load once across all SearchBox instances.
- */
-let popularNamesPromise: Promise<PlayerSearchEntry[]> | null = null
-
-function preloadPopularNames(): Promise<PlayerSearchEntry[]> {
-  if (popularNamesPromise) return popularNamesPromise
-
-  popularNamesPromise = fetch('/data/search-index/popular-names.json')
-    .then((res) => {
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      return res.json()
-    })
-    .then((data: Array<{ key: string; name: string; org: string; contests: number; rating: number | null }>) => {
-      return data.map((item) => ({
-        key: item.key,
-        name: item.name,
-        org: item.org,
-        contests: item.contests,
-        hay: `${item.name}\u0001${item.org}\u0001${pinyinInitials(item.name)}\u0001${pinyinInitials(item.org)}`.toLowerCase(),
-      }))
-    })
-    .catch((err) => {
-      console.warn('Failed to preload popular names:', err)
-      return []
-    })
-
-  return popularNamesPromise
-}
-
-/**
- * Global search styled per the Light Luxury topbar. Small school/contest indexes
- * load on focus; the player index loads one prefix shard per debounced query.
- */
 export function SearchBox({ placeholder = '搜索选手、学校、比赛' }: { placeholder?: string }) {
   const navigate = useNavigate()
-  const [query, setQuery] = useState('')
+  const container = useRef<HTMLDivElement>(null)
+  const input = useRef<HTMLInputElement>(null)
   const [open, setOpen] = useState(false)
-  const [activeIndex, setActiveIndex] = useState(0)
-  const [playerResult, setPlayerResult] = useState<{
-    query: string
-    rows: PlayerSearchEntry[]
-  } | null>(null)
-  const [schools, setSchools] = useState<SearchSchool[] | null>(null)
-  const [contests, setContests] = useState<SearchContest[] | null>(null)
-  const containerRef = useRef<HTMLDivElement>(null)
-  const [popularNames, setPopularNames] = useState<PlayerSearchEntry[] | null>(null)
+  const [composing, setComposing] = useState(false)
+  const [query, setQuery] = useState('')
+  const [scope, setScope] = useState<Scope>('all')
+  const [selected, setSelected] = useState('')
+  const pendingEnter = useRef(false)
+  const [retry, setRetry] = useState(0)
+  const term = composing ? '' : query.trim()
+  const { directory, failed } = useSearchDirectory(open && Boolean(term) && scope !== 'player', retry)
+  const needsPlayers = scope === 'player' || scope === 'all'
+  const players = usePlayerSearch(open && needsPlayers, term, 60, retry)
+  const directoryPending = scope !== 'player' && !directory && !failed
+  const loading = directoryPending || (needsPlayers && (!players || players.partial))
+  const error = (scope !== 'player' && failed) || (needsPlayers && players?.error)
+  const hits = useMemo(() => {
+    if (!term) return []
+    const { schools, contests } = directory && scope !== 'player'
+      ? searchDirectory(directory, term) : { schools: [], contests: [] }
+    const people = players?.hits ?? []
+    if (scope === 'school') return schools.slice(0, 60)
+    if (scope === 'contest') return contests.slice(0, 60)
+    if (scope === 'player') return people
+    return [...schools.slice(0, 4), ...people.slice(0, 8), ...contests.slice(0, 4)]
+      .sort((a, b) => b.score - a.score)
+  }, [directory, players, term, scope])
+  const active = Math.max(0, hits.findIndex(hit => hitKey(hit) === selected))
+  const show = open && !composing
 
-  const inputRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
-      if (event.target instanceof HTMLElement && (event.target.matches('input, textarea, select') || event.target.isContentEditable)) return
+      if (event.target instanceof HTMLElement && (event.target.matches('input,textarea,select') || event.target.isContentEditable)) return
       event.preventDefault()
-      inputRef.current?.focus()
+      input.current?.focus()
+      input.current?.select()
+    }
+    function outside(event: PointerEvent) {
+      if (!container.current?.contains(event.target as Node)) setOpen(false)
     }
     document.addEventListener('keydown', shortcut)
-    return () => document.removeEventListener('keydown', shortcut)
-  }, [])
-
-  const debounced = useDebounce(query.trim(), DEBOUNCE_MS)
-
-  // Preload popular names on idle
-  useEffect(() => {
-    if (typeof requestIdleCallback !== 'undefined') {
-      const idleId = requestIdleCallback(() => {
-        preloadPopularNames().then((names) => {
-          setPopularNames(names)
-          // Pre-cache popular names for instant lookup
-          if (names.length > 0) {
-            searchCache.set('__popular__', names)
-          }
-        })
-      })
-      return () => cancelIdleCallback(idleId)
-    } else {
-      // Fallback for browsers without requestIdleCallback
-      const timeoutId = setTimeout(() => {
-        preloadPopularNames().then((names) => {
-          setPopularNames(names)
-          if (names.length > 0) {
-            searchCache.set('__popular__', names)
-          }
-        })
-      }, 100)
-      return () => clearTimeout(timeoutId)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!shouldLoadSearchIndexes(open, query)) return
-    if (schools === null)
-      getSchools().then((r) => setSchools(r.map(toSearchSchool))).catch(() => setSchools([]))
-    if (contests === null)
-      getContestsIndex().then((r) => setContests(r.map(toSearchContest))).catch(() => setContests([]))
-  }, [open, query, schools, contests])
-
-   
-  useEffect(() => {
-    if (!open || debounced.length === 0) return
-    // Check cache first
-    const cacheKey = debounced.toLowerCase()
-    const cached = searchCache.get(cacheKey) as PlayerSearchEntry[] | undefined
-    if (cached) {
-      setPlayerResult({ query: debounced, rows: cached }) // eslint-disable-line react-hooks/set-state-in-effect
-      return
-    }
-
-    let active = true
-    getPlayerSearchPrefix(debounced)
-      .then((rows) => {
-        if (active) {
-          setPlayerResult({ query: debounced, rows })  
-          // Cache the result
-          searchCache.set(cacheKey, rows)
-        }
-      })
-      .catch(() => {
-        if (active) setPlayerResult({ query: debounced, rows: [] })  
-      })
+    document.addEventListener('pointerdown', outside)
     return () => {
-      active = false
+      document.removeEventListener('keydown', shortcut)
+      document.removeEventListener('pointerdown', outside)
     }
-  }, [open, debounced])
+  }, [])
 
-  const players =
-    playerResult?.query === debounced ? playerResult.rows : null
-
-  useEffect(() => {
-    if (!open) return
-    function onClick(event: MouseEvent) {
-      if (!containerRef.current?.contains(event.target as Node)) setOpen(false)
-    }
-    document.addEventListener('mousedown', onClick)
-    return () => document.removeEventListener('mousedown', onClick)
-  }, [open])
-
-  const { hits } = useMemo(() => {
-    if (debounced.length === 0) return { hits: [] as Hit[] }
-    // Lowercase the query once; rows carry a precomputed lowercased haystack.
-    const q = debounced.toLowerCase()
-    // Schools first so typing a school name surfaces its page above the (often
-    // many) players that share its org; player-name queries match no school.
-    const sh = schools ? matchSchools(schools, q) : []
-    const ph = players
-      ? filterPlayerSearchEntries(players, q, MAX_PER_GROUP).map<PlayerHit>((p) => ({
-          kind: 'player',
-          key: p.key,
-          title: p.name,
-          meta: `${p.org} · ${p.contests} 场`,
-        }))
-      : []
-    const ch = contests ? matchContests(contests, q) : []
-    return { hits: [...sh, ...ph, ...ch] as Hit[] }
-  }, [debounced, schools, players, contests])
-
-  const safeActive = hits.length === 0 ? 0 : Math.min(activeIndex, hits.length - 1)
-
-  function go(hit: Hit) {
-    setOpen(false)
-    setQuery('')
-    if (hit.kind === 'player') navigate(`/player/${encodeURIComponent(hit.key)}`)
-    else if (hit.kind === 'school') navigate(`/school/${encodeURIComponent(hit.org)}`)
-    else navigate(`/contest/${hit.slug}`)
+  function change(value: string) {
+    pendingEnter.current = false
+    setQuery(value)
+    setOpen(true)
+    setSelected('')
+    if (!value) setScope('all')
   }
 
+  const go = useCallback((hit: SearchHit) => {
+    pendingEnter.current = false
+    setOpen(false)
+    setSelected('')
+    setQuery('')
+    setScope('all')
+    input.current?.blur()
+    navigate(`/${hit.kind}/${encodeURIComponent(hit.id)}`)
+  }, [navigate])
+
+  // A quick Enter should use the current query, even when its worker reply is still in flight.
+  useEffect(() => {
+    if (!show) pendingEnter.current = false
+    if (!pendingEnter.current || loading) return
+    if (!hits.length || error) {
+      pendingEnter.current = false
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      if (pendingEnter.current && document.activeElement === input.current) go(hits[active])
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [show, loading, hits, active, error, go])
+
   function onKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (composing || event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'Escape') {
       event.currentTarget.blur()
       setOpen(false)
-      return
-    }
-    if (hits.length === 0) return
-    if (event.key === 'ArrowDown') {
+    } else if (hits.length && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
       event.preventDefault()
-      setActiveIndex((safeActive + 1) % hits.length)
-    } else if (event.key === 'ArrowUp') {
+      pendingEnter.current = false
+      const next = (active + (event.key === 'ArrowDown' ? 1 : -1) + hits.length) % hits.length
+      setSelected(hitKey(hits[next]))
+      document.getElementById(`search-option-${next}`)?.scrollIntoView({ block: 'nearest' })
+    } else if (event.key === 'Enter' && term && open) {
       event.preventDefault()
-      setActiveIndex((safeActive - 1 + hits.length) % hits.length)
-    } else if (event.key === 'Enter') {
-      event.preventDefault()
-      const hit = hits[safeActive]
-      if (hit) go(hit)
+      if (hits.length && !loading) go(hits[active])
+      else if (loading) pendingEnter.current = true
     }
   }
 
-  // Trigger preload on mouse hover
-  const handleMouseEnter = () => {
-    if (!popularNames) {
-      preloadPopularNames().then((names) => {
-        setPopularNames(names)
-        if (names.length > 0) {
-          searchCache.set('__popular__', names)
-        }
-      })
-    }
-  }
-
-  const showPanel = open && debounced.length > 0
-
-  return (
-    <div className="search" ref={containerRef} onBlur={(event) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
-    }}>
-      <SearchIcon />
-      <input
-        ref={inputRef}
-        aria-keyshortcuts="/"
-        placeholder={placeholder}
-        aria-label="搜索选手、学校或比赛"
-        value={query}
-        onChange={(e) => {
-          setQuery(e.target.value)
-          setActiveIndex(0)
-        }}
-        onFocus={() => setOpen(true)}
-        onClick={() => setOpen(true)}
-        onMouseEnter={handleMouseEnter}
-        onKeyDown={onKeyDown}
-        role="combobox"
-        aria-expanded={showPanel}
-        aria-controls="search-results"
-        aria-autocomplete="list"
-      />
-      {!query && <kbd aria-hidden="true">/</kbd>}
-      {showPanel ? (
-        <div className="search__menu" id="search-results" role="listbox">
-          {hits.length === 0 ? (
-            <p className="search__empty">
-              {players === null ? '搜索索引加载中…' : '未找到匹配结果'}
-            </p>
-          ) : (
-            hits.map((hit, idx) => (
-              <button
-                key={
-                  hit.kind === 'player'
-                    ? `p-${hit.key}`
-                    : hit.kind === 'school'
-                      ? `s-${hit.org}`
-                      : `c-${hit.slug}`
-                }
-                type="button"
-                role="option"
-                aria-selected={idx === safeActive}
-                className={`search__item ${idx === safeActive ? 'is-active' : ''}`}
-                onMouseEnter={() => setActiveIndex(idx)}
-                onClick={() => go(hit)}
-              >
-                <b>{hit.title}</b>
-                <span className="meta">
-                  {hit.kind === 'contest' ? `比赛 · ${hit.meta}` : hit.meta}
-                </span>
-              </button>
-            ))
-          )}
-        </div>
-      ) : null}
-    </div>
-  )
+  return <div className="search" ref={container} onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+  }}>
+    <SearchIcon />
+    <input ref={input} role="combobox" aria-keyshortcuts="/" aria-label="搜索选手、学校或比赛"
+      placeholder={placeholder} autoComplete="off" spellCheck={false} maxLength={100}
+      value={query} onChange={event => change(event.target.value)} onKeyDown={onKeyDown}
+      onCompositionStart={() => setComposing(true)} onCompositionEnd={event => {
+        setComposing(false)
+        change(event.currentTarget.value)
+      }}
+      onFocus={() => setOpen(true)} onClick={() => setOpen(true)}
+      aria-expanded={show} aria-controls={show ? 'search-results' : undefined} aria-autocomplete="list"
+      aria-activedescendant={show && hits.length ? `search-option-${active}` : undefined} />
+    {query ? <button className="search__clear" type="button" aria-label="清空搜索"
+      onMouseDown={event => event.preventDefault()} onClick={() => { change(''); input.current?.focus() }}>×</button>
+      : <kbd aria-hidden="true">/</kbd>}
+    {show && <div className="search__menu" onMouseDown={event => event.preventDefault()}>
+      {term ? <div className="search__scopes" role="group" aria-label="搜索范围">
+        {scopes.map(key => <button type="button" key={key} aria-pressed={scope === key}
+          onClick={() => { pendingEnter.current = false; setScope(key); setSelected(''); input.current?.focus() }}>{labels[key]}</button>)}
+      </div> : <div className="search__hints">
+        <p>支持姓名、全拼、首字母和学校简称</p>
+        <div>{examples.map(word => <button type="button" key={word}
+          onClick={() => { change(word); input.current?.focus() }}>{word}</button>)}</div>
+      </div>}
+      <div className="search__list" id="search-results" role="listbox" aria-label="搜索结果" key={`${term}:${scope}`}>
+        {hits.map((hit, i) => <button type="button" role="option" tabIndex={-1} id={`search-option-${i}`}
+          key={hitKey(hit)} aria-selected={active === i} className={`search__item ${active === i ? 'is-active' : ''}`}
+          onMouseMove={() => setSelected(hitKey(hit))} onClick={() => go(hit)}>
+          <span className="search__symbol"><Icon name={icons[hit.kind]} size={17} /></span>
+          <span className="search__copy"><b><Highlight text={hit.title} query={term} /></b>
+            <span className="meta"><Highlight text={hit.meta} query={term} /></span>
+          </span>
+          <span className="search__kind">{labels[hit.kind]}</span>
+        </button>)}
+      </div>
+      {term && <div role="status">
+        {loading && <p className="search__empty">正在搜索{directoryPending ? '' : '选手'}…</p>}
+        {error && <div className="search__empty">{failed && scope !== 'player' ? '学校和比赛' : '选手'}索引加载失败
+          <button type="button" onClick={() => setRetry(n => n + 1)}>重试</button></div>}
+        {!loading && !error && !hits.length && <p className="search__empty">未找到匹配结果，试试缩短关键词或切换搜索范围</p>}
+      </div>}
+    </div>}
+  </div>
 }

@@ -45,3 +45,11 @@ tmp/
 
 # 审核证据的本地压缩备份（由 publish 脚本写入 work/，work/ 已整体忽略）
 *.full.json.gz
+
+# Local exports and preview snapshots stay out of commits and public artifacts.
+/web/.snapshot/
+/web/public/preview-data/
+/web/public/data/players/???.json
+/web/public/data/skill-leaderboards/official/overall/*/*.json
+/web/public/data/search-source.json
+/web/public/data/trends-source.json

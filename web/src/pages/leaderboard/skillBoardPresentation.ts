@@ -8,7 +8,7 @@ import type {
 } from '../../lib/data'
 import { skillAxisRating, skillAxisStatus, type SkillAxisState } from '../player/skillPanelPresentation'
 
-export type SkillLeaderboardMode = 'all' | 'official'
+export type SkillLeaderboardMode = 'official'
 
 export interface SkillLeaderboardPlayer {
   key: string
@@ -59,23 +59,22 @@ export function buildSkillLeaderboardIndexRows(
       previousRank = index + 1
       previousScore = orderingScore
     }
-    const status = 'ready' as SkillAxisState
     return {
       key: row.key,
       name: row.name,
       org: row.org,
-      rank: status === 'ready' ? previousRank : null,
+      rank: row.rank ?? previousRank,
       score: row.score,
       mastery: null,
-      topPercent: status === 'ready' ? row.topPercent : null,
-      grade: status === 'ready' ? row.grade : null,
+      topPercent: row.topPercent,
+      grade: row.grade,
       uniqueProblems: row.uniqueProblems,
       coverage: row.coverage,
       rankScore: row.rankScore ?? row.score,
       effectiveProblems: row.effectiveProblems ?? row.uniqueProblems,
       evidenceLevel: row.evidenceLevel ?? 'legacy',
       confidence: row.confidence ?? 1,
-      status,
+      status: 'ready',
     }
   })
 }

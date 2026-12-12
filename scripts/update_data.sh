@@ -29,7 +29,7 @@ cd "$ROOT"
 
 REPO_URL="https://github.com/algoux/srk-collection.git"
 COMPAT_LINK="/tmp/srk-collection"
-WEB_DATA_OUT="web/public/data"
+WEB_DATA_OUT="web/.snapshot"
 
 # 源数据持久化位置：可被环境变量 SRK_DATA_HOME 或 --data-home 覆盖。
 # 源数据现为本仓库的 git submodule（vendor/srk-collection）。默认指向它；仍可被
@@ -192,7 +192,7 @@ PYTHONPATH=src python3 -m xcpc_rating.export_web \
 # ---------------------------------------------------------------------------- #
 if [[ "$DO_BUILD" -eq 1 ]]; then
   log "构建前端: (cd web && npm run build) ..."
-  ( cd web && npm run build ) || die "前端构建失败（npm run build）"
+  ( cd web && XCPC_DATA_DIR=.snapshot npm run build && npm run verify:data ) || die "前端构建或数据校验失败"
 else
   log "跳过前端构建（--no-build）。"
 fi
@@ -207,7 +207,7 @@ COMMIT_DATE="$(git -C "$DATA_HOME" log -1 --format=%cd --date=short 2>/dev/null 
 log "数据仓库 commit: $COMMIT_HASH ($COMMIT_DATE)"
 
 META_FILE="$WEB_DATA_OUT/meta.json"
-LB_FILE="$WEB_DATA_OUT/leaderboard.json"
+LB_FILE="$WEB_DATA_OUT/leaderboards/official/pages/1.json"
 
 if [[ -f "$META_FILE" ]]; then
   SUMMARY="$(python3 -c "
@@ -227,18 +227,17 @@ fi
 if [[ -f "$LB_FILE" ]]; then
   TOP="$(python3 -c "
 import json, sys
-# leaderboard.json 现为单数组(incremental 阶梯榜,按 rating 降序)。
+# 正式榜第一页，紧凑行依次为 key、姓名、学校、分数、场次和全局排名。
 data = json.load(open('$LB_FILE', encoding='utf-8'))
 board = data if isinstance(data, list) else []
 if board:
     p = board[0]
     print('%s @ %s  rating=%s  (contests=%s)'
-          % (p.get('name', '?'), p.get('org', '?'),
-             p.get('rating', '?'), p.get('contests', '?')))
+          % (p[1], p[2], p[3], p[4]))
 else:
     print('(空榜单)')
 " 2>/dev/null || echo '')"
-  [[ -n "$TOP" ]] && log "榜首选手: $TOP" || log "榜首选手: 无法解析 leaderboard.json"
+  [[ -n "$TOP" ]] && log "榜首选手: $TOP" || log "榜首选手: 无法解析正式榜第一页"
 else
   log "榜首选手: 未找到 $LB_FILE"
 fi

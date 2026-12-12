@@ -207,133 +207,123 @@ def build_player_skill_panels(
     cross-contest canonical-id deduplication.
     """
 
-    # A player with no starred rows has identical input in both modes.
-    # Reuse the expensive fit, but recompute percentiles in the correct cohort.
-    shared = {}
-    for mode, official_only in (("all", False), ("official", True)):
-        for tier in ("overall",):
-            aggregates: dict[str, dict[str, Any]] = {}
-            scoped_evidence: dict[str, list[Mapping[str, Any]]] = {}
-            for player_key in records:
-                scoped = [
-                    item
-                    for item in evidence_by_player.get(player_key, ())
-                    if (tier == "overall" or item.get("tier") == tier)
-                    and (not official_only or item.get("official", True) is True)
-                ]
-                if not scoped:
-                    continue
-                scoped_evidence[player_key] = scoped
-                if official_only and player_key in shared:
-                    aggregates[player_key] = shared.pop(player_key)
-                    continue
-                aggregates[player_key] = (
-                    aggregate_skill_mastery_sequential(scoped)
-                    if _use_sequential(taxonomy_version)
-                    else aggregate_skill_mastery(scoped)
-                )
-                if not official_only and all(item.get("official", True) is True for item in scoped):
-                    shared[player_key] = aggregates[player_key]
-            if not aggregates:
-                continue
+    mode, tier = "official", "overall"
+    aggregates: dict[str, dict[str, Any]] = {}
+    scoped_evidence: dict[str, list[Mapping[str, Any]]] = {}
+    for player_key in records:
+        scoped = [
+            item
+            for item in evidence_by_player.get(player_key, ())
+            if item.get("official", True) is True
+        ]
+        if not scoped:
+            continue
+        scoped_evidence[player_key] = scoped
+        aggregates[player_key] = (
+            aggregate_skill_mastery_sequential(scoped)
+            if _use_sequential(taxonomy_version)
+            else aggregate_skill_mastery(scoped)
+        )
+    if not aggregates:
+        return
 
-            cohorts: dict[str, list[float]] = {axis: [] for axis in PROBLEM_TYPE_AXES}
-            smooth_display = _use_sequential(taxonomy_version)
-            ranks_by_axis = {}
-            for axis in PROBLEM_TYPE_AXES:
-                scores = {}
-                for player_key, aggregate in aggregates.items():
-                    score = _axis_metrics(
-                        aggregate, axis, allow_established_raw=not smooth_display,
-                        use_calibrated=smooth_display,
-                    )["rankScore"]
-                    if score is not None:
-                        scores[player_key] = float(score)
-                cohorts[axis] = sorted(scores.values())
-                ranks_by_axis[axis] = _competition_ranks(scores)
+    cohorts: dict[str, list[float]] = {axis: [] for axis in PROBLEM_TYPE_AXES}
+    smooth_display = _use_sequential(taxonomy_version)
+    ranks_by_axis = {}
+    for axis in PROBLEM_TYPE_AXES:
+        scores = {}
+        for player_key, aggregate in aggregates.items():
+            score = _axis_metrics(
+                aggregate, axis, allow_established_raw=not smooth_display,
+                use_calibrated=smooth_display,
+            )["rankScore"]
+            if score is not None:
+                scores[player_key] = float(score)
+        cohorts[axis] = sorted(scores.values())
+        ranks_by_axis[axis] = _competition_ranks(scores)
 
-            for player_key, aggregate in aggregates.items():
-                axes: dict[str, dict[str, Any]] = {}
-                for axis in PROBLEM_TYPE_AXES:
-                    raw = aggregate["axes"][axis]
-                    derived = _axis_metrics(
-                        aggregate,
-                        axis,
-                        allow_established_raw=not smooth_display,
-                        use_calibrated=smooth_display,
-                    )
-                    eligible = derived["rankScore"] is not None
-                    mastery = (
-                        float(derived["displayMastery"])
-                        if derived["displayMastery"] is not None else None
-                    )
-                    rank_score = derived["rankScore"]
-                    original_rating = raw.get("scoreModel") == SKILL_SCORE_MODEL
-                    if eligible and rank_score is not None:
-                        top_percent = _top_percent(float(rank_score), cohorts[axis])
-                        score = float(raw["ability"]) if original_rating else mastery * 100.0
-                    else:
-                        top_percent = None
-                        score = None
-                    axes[axis] = {
-                        "score": round(score, 2) if score is not None else None,
-                        "mastery": round(mastery, 6) if mastery is not None else None,
-                        "rawMastery": round(float(raw.get("rawMastery", raw.get("mastery"))), 6) if raw.get("mastery") is not None else None,
-                        "rankScore": (
-                            round(float(rank_score), 6) if original_rating
-                            else round(float(rank_score) * 100.0, 2)
-                        ) if rank_score is not None else None,
-                        "topPercent": round(top_percent, 2) if top_percent is not None else None,
-                        "rank": ranks_by_axis[axis].get(player_key),
-                        "grade": None,
-                        "coverage": round(float(aggregate.get("coverage", 0.0)), 4),
-                        "axisCoverage": round(float(raw.get("axisCoverage", aggregate.get("coverage", 0.0))), 4),
-                        "uniqueProblems": int(raw.get("uniqueProblems", 0)),
-                        "successWeight": round(float(raw.get("successWeight", 0.0)), 4),
-                        "exposureWeight": round(float(raw.get("exposureWeight", 0.0)), 4),
-                        "validContests": _valid_contests(scoped_evidence[player_key]),
-                        "effectiveProblems": round(float(derived.get("effectiveProblems", 0.0)), 3),
-                        "confidence": round(float(derived.get("confidence", 0.0)), 4),
-                        "evidenceLevel": derived.get("evidenceLevel", "missing"),
-                        "rankEligible": bool(derived.get("rankEligible", False)),
-                        "expectedMastery": (
-                            round(float(raw["expectedMastery"]), 6)
-                            if raw.get("expectedMastery") is not None else None
-                        ),
-                        "ability": (
-                            round(float(raw["ability"]), 6)
-                            if raw.get("ability") is not None else None
-                        ),
-                        "posteriorSd": (
-                            round(float(raw["posteriorSd"]), 6)
-                            if raw.get("posteriorSd") is not None else None
-                        ),
-                    }
+    for player_key, aggregate in aggregates.items():
+        axes: dict[str, dict[str, Any]] = {}
+        for axis in PROBLEM_TYPE_AXES:
+            raw = aggregate["axes"][axis]
+            derived = _axis_metrics(
+                aggregate,
+                axis,
+                allow_established_raw=not smooth_display,
+                use_calibrated=smooth_display,
+            )
+            eligible = derived["rankScore"] is not None
+            mastery = (
+                float(derived["displayMastery"])
+                if derived["displayMastery"] is not None else None
+            )
+            rank_score = derived["rankScore"]
+            original_rating = raw.get("scoreModel") == SKILL_SCORE_MODEL
+            if eligible and rank_score is not None:
+                top_percent = _top_percent(float(rank_score), cohorts[axis])
+                score = float(raw["ability"]) if original_rating else mastery * 100.0
+            else:
+                top_percent = None
+                score = None
+            axes[axis] = {
+                "score": round(score, 2) if score is not None else None,
+                "mastery": round(mastery, 6) if mastery is not None else None,
+                "rawMastery": round(float(raw.get("rawMastery", raw.get("mastery"))), 6) if raw.get("mastery") is not None else None,
+                "rankScore": (
+                    round(float(rank_score), 6) if original_rating
+                    else round(float(rank_score) * 100.0, 2)
+                ) if rank_score is not None else None,
+                "topPercent": round(top_percent, 2) if top_percent is not None else None,
+                "rank": ranks_by_axis[axis].get(player_key),
+                "grade": None,
+                "coverage": round(float(aggregate.get("coverage", 0.0)), 4),
+                "axisCoverage": round(float(raw.get("axisCoverage", aggregate.get("coverage", 0.0))), 4),
+                "uniqueProblems": int(raw.get("uniqueProblems", 0)),
+                "successWeight": round(float(raw.get("successWeight", 0.0)), 4),
+                "exposureWeight": round(float(raw.get("exposureWeight", 0.0)), 4),
+                "validContests": _valid_contests(scoped_evidence[player_key]),
+                "effectiveProblems": round(float(derived.get("effectiveProblems", 0.0)), 3),
+                "confidence": round(float(derived.get("confidence", 0.0)), 4),
+                "evidenceLevel": derived.get("evidenceLevel", "missing"),
+                "rankEligible": bool(derived.get("rankEligible", False)),
+                "expectedMastery": (
+                    round(float(raw["expectedMastery"]), 6)
+                    if raw.get("expectedMastery") is not None else None
+                ),
+                "ability": (
+                    round(float(raw["ability"]), 6)
+                    if raw.get("ability") is not None else None
+                ),
+                "posteriorSd": (
+                    round(float(raw["posteriorSd"]), 6)
+                    if raw.get("posteriorSd") is not None else None
+                ),
+            }
 
-                skill_panel = records[player_key].setdefault("skillPanel", {})
-                mode_payload = skill_panel.setdefault(mode, {})
-                mode_payload[tier] = {
-                    "taxonomyVersion": taxonomy_version,
-                    "scoreModel": SKILL_SCORE_MODEL if smooth_display else "legacy-wilson-v1",
-                    "scoreScale": "rating" if smooth_display else "percent",
-                    "contests": _valid_contests(scoped_evidence[player_key]),
-                    "coverage": round(float(aggregate.get("coverage", 0.0)), 4),
-                    "classifiedExposure": round(float(aggregate.get("classifiedExposure", 0.0)), 4),
-                    "unknownExposure": round(float(aggregate.get("unknownExposure", 0.0)), 4),
-                    "uniqueProblems": int(aggregate.get("uniqueProblems", 0)),
-                    "axes": axes,
-                }
+        skill_panel = records[player_key].setdefault("skillPanel", {})
+        mode_payload = skill_panel.setdefault(mode, {})
+        mode_payload[tier] = {
+            "taxonomyVersion": taxonomy_version,
+            "scoreModel": SKILL_SCORE_MODEL if smooth_display else "legacy-wilson-v1",
+            "scoreScale": "rating" if smooth_display else "percent",
+            "contests": _valid_contests(scoped_evidence[player_key]),
+            "coverage": round(float(aggregate.get("coverage", 0.0)), 4),
+            "classifiedExposure": round(float(aggregate.get("classifiedExposure", 0.0)), 4),
+            "unknownExposure": round(float(aggregate.get("unknownExposure", 0.0)), 4),
+            "uniqueProblems": int(aggregate.get("uniqueProblems", 0)),
+            "axes": axes,
+        }
 
-            # Assign single-axis SSS/SS after all player aggregates in the cohort
-            # are available.  A tie at the top shares rank 1 and therefore SSS.
-            for axis in PROBLEM_TYPE_AXES:
-                ranks = ranks_by_axis[axis]
-                for player_key in ranks:
-                    metric = records[player_key]["skillPanel"][mode][tier]["axes"][axis]
-                    # The competitive badge is purely positional.  Evidence
-                    # size remains visible as metadata, but college-only
-                    # careers are too short to make a hard stability gate fair.
-                    metric["grade"] = _grade(metric["topPercent"], ranks.get(player_key))
+    # Assign single-axis SSS/SS after all player aggregates in the cohort
+    # are available.  A tie at the top shares rank 1 and therefore SSS.
+    for axis in PROBLEM_TYPE_AXES:
+        ranks = ranks_by_axis[axis]
+        for player_key in ranks:
+            metric = records[player_key]["skillPanel"][mode][tier]["axes"][axis]
+            # The competitive badge is purely positional.  Evidence
+            # size remains visible as metadata, but college-only
+            # careers are too short to make a hard stability gate fair.
+            metric["grade"] = _grade(metric["topPercent"], ranks.get(player_key))
 
 
 def compact_player_skill_panels(records: dict[str, dict[str, Any]]) -> None:
@@ -344,7 +334,7 @@ def compact_player_skill_panels(records: dict[str, dict[str, Any]]) -> None:
         if not isinstance(panel, Mapping):
             continue
         compact_panel: dict[str, dict[str, Any]] = {}
-        for mode in ("all", "official"):
+        for mode in ("official",):
             tiers = panel.get(mode)
             if not isinstance(tiers, Mapping):
                 continue

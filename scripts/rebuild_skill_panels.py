@@ -8,6 +8,7 @@ IRT so player skill scores only use the updated 13-axis calculation.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -20,8 +21,8 @@ if str(SRC) not in sys.path:
 from xcpc_rating.export_web import (  # noqa: E402
     _dump_json,
     _write_skill_leaderboard_assets,
-    build_skill_leaderboard_index,
-    player_shard,
+    PLAYER_SHARD_HEX_LEN,
+    profile_shard,
 )
 from xcpc_rating.loader import SRK_SUFFIX  # noqa: E402
 from xcpc_rating.panel_metrics import status_is_solved  # noqa: E402
@@ -39,8 +40,10 @@ from xcpc_rating.skill_panel import (  # noqa: E402
 )
 
 MANIFEST_PATH = ROOT / "data" / "problem-types" / "2023-present-all-qoj-v2.json"
-PUBLIC = ROOT / "web" / "public" / "data"
-PREVIEW = ROOT / "web" / "public" / "preview-data"
+WEB = ROOT / "web"
+SNAPSHOT = WEB / os.environ.get(
+    "XCPC_DATA_DIR", ".snapshot" if (WEB / ".snapshot" / "meta.json").exists() else "public/data"
+)
 SRK_ROOT = ROOT / "vendor" / "srk-collection" / "official"
 TAXONOMY_VERSION = "problem-types-audited-v4"
 QUEUE_PATH = ROOT / "tmp" / "retag" / "queue.json"
@@ -75,12 +78,11 @@ def _contest_slug(contest_id: str) -> str:
 
 def _load_contest(contest_id: str):
     slug = f"{_contest_slug(contest_id)}.json"
-    for root in (PREVIEW / "contests", PUBLIC / "contests"):
-        path = root / slug
-        if path.exists():
-            payload = _load_json(path)
-            if isinstance(payload, dict):
-                return payload
+    path = SNAPSHOT / "contests" / slug
+    if path.exists():
+        payload = _load_json(path)
+        if isinstance(payload, dict):
+            return payload
     return None
 
 
@@ -143,40 +145,26 @@ def relabel_manifest() -> dict:
     return manifest
 
 
-def _pre_ratings(history: list) -> tuple[dict[str, float], dict[str, float]]:
-    all_map: dict[str, float] = {}
-    official_map: dict[str, float] = {}
+def _pre_ratings(history: list) -> dict[str, float]:
+    pre = {}
     previous = None
-    previous_official = None
     for row in history or []:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or not row.get("official", True):
             continue
-        contest_id = str(row.get("contestId") or "")
-        if contest_id:
-            if previous is not None:
-                all_map[contest_id] = previous
-            if previous_official is not None:
-                official_map[contest_id] = previous_official
-        mu = row.get("mu_after")
-        rating = row.get("rating_after")
-        value = mu if isinstance(mu, (int, float)) else rating
+        contest_id = row.get("contestId")
+        if contest_id and previous is not None:
+            pre[contest_id] = previous
+        value = row.get("ratingAfterOfficial")
         if isinstance(value, (int, float)):
             previous = float(value)
-        if row.get("official"):
-            official_mu = row.get("muAfterOfficial")
-            official_rating = row.get("ratingAfterOfficial")
-            official_value = (
-                official_mu if isinstance(official_mu, (int, float)) else official_rating
-            )
-            if isinstance(official_value, (int, float)):
-                previous_official = float(official_value)
-    return all_map, official_map
+    return pre
 
 
 def load_player_records() -> dict[str, dict]:
     records: dict[str, dict] = {}
-    root = PUBLIC / "players"
-    for path in sorted(root.glob("*.json")):
+    root = SNAPSHOT / "players"
+    digits = _load_json(SNAPSHOT / "meta.json").get("playerShardDigits", 2)
+    for path in sorted(root.glob("?" * digits + ".json")):
         bucket = _load_json(path)
         if isinstance(bucket, dict):
             records.update(bucket)
@@ -226,8 +214,9 @@ def rebuild_skill_panels(manifest: dict, records: dict[str, dict]) -> dict:
             statuses = raw_row.get("statuses")
             if not isinstance(statuses, list):
                 statuses = []
-            official = bool(team.get("official", True))
-            team_pre = team.get("preRating")
+            if not team.get("official", True) or team.get("rankOfficial") is None:
+                continue
+            team_pre = team.get("preRatingOfficial")
             team_pre = float(team_pre) if isinstance(team_pre, (int, float)) else None
             member_weight = 1.0 / len(members)
             for problem_index, problem in enumerate(contest_problems):
@@ -269,16 +258,13 @@ def rebuild_skill_panels(manifest: dict, records: dict[str, dict]) -> dict:
                     key = member.get("key")
                     if key not in evidence_by_player:
                         continue
-                    all_pre, official_pre = pre_by_player.get(key, ({}, {}))
-                    player_pre = official_pre.get(contest_id) if official else all_pre.get(contest_id)
-                    if player_pre is None:
-                        player_pre = all_pre.get(contest_id, team_pre)
+                    player_pre = pre_by_player[key].get(contest_id, team_pre)
                     evidence_by_player[key].append(
                         {
                             "contestId": contest_id,
                             "contestStartAt": start_at,
                             "tier": tier,
-                            "official": official,
+                            "official": True,
                             "canonicalId": canonical,
                             "identityKey": identity,
                             "labels": labels,
@@ -322,10 +308,11 @@ def rebuild_skill_panels(manifest: dict, records: dict[str, dict]) -> dict:
 def write_preview(manifest: dict, records: dict[str, dict], *, skill_problem_count: int) -> None:
     shards: dict[str, dict] = {}
     for key, record in records.items():
-        shards.setdefault(player_shard(key), {})[key] = record
+        shards.setdefault(profile_shard(key), {})[key] = record
 
-    meta_path = PUBLIC / "meta.json"
+    meta_path = SNAPSHOT / "meta.json"
     meta = _load_json(meta_path) if meta_path.exists() else {}
+    meta["playerShardDigits"] = PLAYER_SHARD_HEX_LEN
     meta["skillTaxonomyVersion"] = TAXONOMY_VERSION
     meta["skillScoreModel"] = SKILL_SCORE_MODEL
     meta["skillScoreScale"] = "rating"
@@ -336,23 +323,11 @@ def write_preview(manifest: dict, records: dict[str, dict], *, skill_problem_cou
         for axis in PROBLEM_TYPE_AXES
     ]
 
-    for root in (PREVIEW, PUBLIC):
-        players_root = root / "players"
-        players_root.mkdir(parents=True, exist_ok=True)
-        for shard, bucket in shards.items():
-            _dump_json(str(players_root / f"{shard}.json"), bucket)
-        skill_root = root / "skill-leaderboards"
-        skill_root.mkdir(parents=True, exist_ok=True)
-        _dump_json(str(skill_root / "index.json"), build_skill_leaderboard_index(records))
-        _write_skill_leaderboard_assets(str(root), records)
-        for stale in (
-            skill_root / "all" / "overall" / "basic.json",
-            skill_root / "official" / "overall" / "basic.json",
-        ):
-            if stale.exists():
-                stale.unlink()
-        _dump_json(str(root / "meta.json"), meta)
-        print(f"wrote {root}", flush=True)
+    for shard, bucket in shards.items():
+        _dump_json(str(SNAPSHOT / "players" / f"{shard}.json"), bucket)
+    _write_skill_leaderboard_assets(str(SNAPSHOT), records)
+    _dump_json(str(meta_path), meta)
+    print(f"wrote {SNAPSHOT}", flush=True)
 
 
 def main() -> int:
@@ -376,13 +351,13 @@ def main() -> int:
         (
             record
             for record in records.values()
-            if isinstance((record.get("skillPanel") or {}).get("all"), dict)
-            and (record["skillPanel"]["all"].get("overall") or {}).get("axes")
+            if isinstance((record.get("skillPanel") or {}).get("official"), dict)
+            and (record["skillPanel"]["official"].get("overall") or {}).get("axes")
         ),
         None,
     )
     if sample:
-        panel = sample["skillPanel"]["all"]["overall"]
+        panel = sample["skillPanel"]["official"]["overall"]
         print(
             "sample",
             sample.get("name"),
