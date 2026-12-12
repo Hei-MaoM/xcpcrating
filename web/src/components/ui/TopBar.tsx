@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { SearchBox } from './SearchBox'
 import { Icon } from './Icon'
+import logo from '../../xcpc.svg?inline'
 
 const sections = [
   ['/', '选手榜', 'player'], ['/schools', '学校榜', 'school'],
@@ -11,7 +12,7 @@ const sections = [
 
 export function Brand() {
   return <Link to="/" className="brand" aria-label="XCPC Rating 首页">
-    <img width="36" height="36" alt="" src={`${import.meta.env.BASE_URL}xcpc.svg`} />
+    <img width="36" height="36" alt="" src={logo} />
     <span>XCPC <b>Rating</b></span>
   </Link>
 }
