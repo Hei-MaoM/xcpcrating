@@ -207,6 +207,9 @@ def build_player_skill_panels(
     cross-contest canonical-id deduplication.
     """
 
+    # A player with no starred rows has identical input in both modes.
+    # Reuse the expensive fit, but recompute percentiles in the correct cohort.
+    shared = {}
     for mode, official_only in (("all", False), ("official", True)):
         for tier in ("overall",):
             aggregates: dict[str, dict[str, Any]] = {}
@@ -221,45 +224,32 @@ def build_player_skill_panels(
                 if not scoped:
                     continue
                 scoped_evidence[player_key] = scoped
+                if official_only and player_key in shared:
+                    aggregates[player_key] = shared.pop(player_key)
+                    continue
                 aggregates[player_key] = (
                     aggregate_skill_mastery_sequential(scoped)
                     if _use_sequential(taxonomy_version)
                     else aggregate_skill_mastery(scoped)
                 )
+                if not official_only and all(item.get("official", True) is True for item in scoped):
+                    shared[player_key] = aggregates[player_key]
             if not aggregates:
                 continue
 
             cohorts: dict[str, list[float]] = {axis: [] for axis in PROBLEM_TYPE_AXES}
             smooth_display = _use_sequential(taxonomy_version)
-            for aggregate in aggregates.values():
-                for axis in PROBLEM_TYPE_AXES:
-                    derived = _axis_metrics(
-                        aggregate,
-                        axis,
-                        allow_established_raw=not smooth_display,
-                        use_calibrated=smooth_display,
-                    )
-                    if derived["rankScore"] is not None:
-                        cohorts[axis].append(float(derived["rankScore"]))
-            for values in cohorts.values():
-                values.sort()
-
-            # Keep the competition rank alongside the percentile.  Percentiles
-            # become indistinguishable at the top once rounded to two decimal
-            # places, while the rank remains an exact, actionable value for
-            # the player dossier.
-            ranks_by_axis: dict[str, dict[str, int]] = {}
+            ranks_by_axis = {}
             for axis in PROBLEM_TYPE_AXES:
-                scores: dict[str, float] = {}
+                scores = {}
                 for player_key, aggregate in aggregates.items():
-                    rank_score = _axis_metrics(
-                        aggregate,
-                        axis,
-                        allow_established_raw=not smooth_display,
+                    score = _axis_metrics(
+                        aggregate, axis, allow_established_raw=not smooth_display,
                         use_calibrated=smooth_display,
                     )["rankScore"]
-                    if rank_score is not None:
-                        scores[player_key] = float(rank_score)
+                    if score is not None:
+                        scores[player_key] = float(score)
+                cohorts[axis] = sorted(scores.values())
                 ranks_by_axis[axis] = _competition_ranks(scores)
 
             for player_key, aggregate in aggregates.items():

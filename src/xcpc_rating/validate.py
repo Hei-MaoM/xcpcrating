@@ -22,6 +22,9 @@ definition explicit and shared by all backtest metrics.
 """
 
 from collections import defaultdict
+from itertools import groupby
+
+from .engines.blend import day_start
 
 import numpy as np
 
@@ -167,8 +170,12 @@ def replay(contests, engine):
     """
     per_contest = []
 
-    for contest in contests:
-        scores = engine.predict_scores(contest)
+    def forecasts():
+        for _, events in groupby(contests, lambda c: day_start(c.start_at)):
+            frozen = [(c, engine.predict_scores(c)) for c in events]
+            yield from frozen
+
+    for contest, scores in forecasts():
 
         effective = metric_pairs(scores, contest.teams)
         conc = pairwise_concordance_for_teams(scores, contest.teams)

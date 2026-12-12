@@ -242,7 +242,7 @@ def _final_config_summary():
     source of truth. Documents the admission rule, the ladder step/newcomer
     parameters, the per-tier eligibility gates and field floors, and the Final
     mean-injection. Earlier revisions documented a three-engine μ/σ pipeline;
-    those engines were removed -- only the incremental ladder remains.
+    the current production engine uses the incremental ladder as a feature.
     """
     from .engines import incremental as c
     from . import tier
@@ -264,17 +264,17 @@ def _final_config_summary():
         "无名单榜单始终剔除 |"
     )
     lines.append(
-        f"| 记分引擎 | incremental（阶梯） | 人人从 E={c.INITIAL_EXPECT:g} 起步，"
-        "逐场 E += K·权重·(表现分 − E)，展示分即 E |"
+        f"| 记分引擎 | blend-v2（预测分） | 人人从 E={c.INITIAL_EXPECT:g} 起步，"
+        "原始调整 = 有效步长 × (表现分 − E)，E 与历史、近期状态和学校先验合成展示分 |"
     )
     lines.append(
         "| 表现分 | CF 纯口径（几何均值反解） | "
         "全场名次统一走 m=√(seed×名次) 反解，无冠军特判；"
-        "显示为减去团队偏移后的个人表现分 |"
+        "队伍强度采用归一化 LSE，个人表现分直接使用反解结果 |"
     )
     lines.append(
         f"| 步长 K | 基础 {c.K_BASE:g} / 上限 {c.K_MAX:g} | "
-        "步长与场次无关，相同近况收敛到同一分 |"
+        f"按赛前计分场次 t 将步长乘以 (1 + {c.EARLY_BOOST:g} × {c.EARLY_FADE:g}^t)，再应用上限 |"
     )
     lines.append(
         f"| 层级系数 | final {weights[tier.TIER_FINAL]:g} / "
@@ -303,7 +303,7 @@ def _final_config_summary():
     )
     lines.append("")
     lines.append(
-        "> 语义：人人从 1400 起步、逐场累积的阶梯分。达预期（名次≤预测）不扣分；"
+        "> 语义：内部基础分从 1400 起步，公开榜使用 BlendRating v2 预测分。达预期时原始调整不为负，最终仍受全场平移影响。"
         "防通胀按档净注入 —— 省赛零和守恒、高档注入正分，配合权重与 gate 拉开层级区分度。\n"
     )
     return lines

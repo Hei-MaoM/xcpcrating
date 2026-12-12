@@ -12,7 +12,7 @@ export interface RankedRow {
   rank: number
 }
 
-/** The single leaderboard row (incremental ladder) plus its overall rank. */
+/** The single leaderboard row (BlendRating v2) plus its overall rank. */
 export type LeaderboardEntry = LeaderboardRow & RankedRow
 
 /** Serif rank numeral. */
@@ -52,7 +52,7 @@ interface ColumnDeps {
 
 /**
  * Build the leaderboard column set: 名次 / 选手 / 学校 / 分数 / 场次.
- * The score column is the incremental ladder score (climbed from 0).
+ * The score column is the BlendRating v2 prediction.
  */
 export function buildColumns({ onFilterOrg }: ColumnDeps): Column<LeaderboardEntry>[] {
   return [
@@ -75,7 +75,7 @@ export function buildColumns({ onFilterOrg }: ColumnDeps): Column<LeaderboardEnt
     {
       key: 'rating',
       header: '分数',
-      title: '阶梯分：从 0 起步，逐场累积',
+      title: 'BlendRating v2 选手预测分',
       numeric: true,
       width: '6rem',
       render: (row) => <span className="lb-rating">{formatScore(row.rating)}</span>,

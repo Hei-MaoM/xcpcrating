@@ -1,12 +1,7 @@
 """Static web data exporter for the xcpc-rating data site.
 
-This module turns the incremental-ladder pipeline (``xcpc_rating.engines.
-incremental`` -- the single scoring rule, "从 0 起步逐场累积") into the static
-JSON bundle the Vite/React frontend consumes. It does **not** touch the scoring
-rule: it replays the exact same time-ordered backtest the validator runs,
-snapshots per-contest predictions/performances without look-ahead leakage, and
-writes the single-board data contract the frontend's ``web/src/lib/data.ts``
-mirrors.
+Replay BlendRating v2 for both participation modes. Freeze predictions for
+an entire Beijing calendar day before applying the first result of that day.
 
 Run as a module::
 
@@ -26,7 +21,7 @@ Pipeline, per contest in chronological order (same order the loader guarantees):
    team's perf is read back from any real member's history tail (all members of
    a team share it). Ghost teams (no roster) persist nothing -> ``perf = null``.
 4. **Record per-member history rows.** ``rating_after`` is the member's display
-   ladder score after this contest; ``mu_after`` is the internal expectation E.
+   v2 score after this contest; ``mu_after`` is its legacy chart alias.
 
 After the full replay the terminal engine state plus the accumulated per-contest
 and per-player aggregates are written out as the contract files. JSON is emitted
@@ -37,6 +32,7 @@ files are sharded into 256 buckets by the first two hex chars of ``md5(key)``.
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import json
 import math
@@ -61,15 +57,13 @@ def _git_head(path):
     except (OSError, subprocess.SubprocessError):
         return "unknown"
 
-from . import perf
 from .contest_metrics import MetricTeam, compute_contest_metrics
 from .engines.incremental import INITIAL_EXPECT as PRIOR_MU
 from .engines.incremental import (
     UNRATED_CONTESTS,
-    IncrementalEngine,
-    display_score,
     rerank_1224,
 )
+from .engines.blend import BlendRatingEngine, day_start
 from .engines.school import SchoolEngine
 from .identity import clean_org, display_name, resolve_i18n
 from .loader import SRK_SUFFIX, LoadResult, SkippedContest, _is_online_prelim, load_contests, parse_contest
@@ -104,14 +98,13 @@ from .skill_panel import (
     build_player_skill_panels,
     compact_player_skill_panels,
 )
-from .prediction import build_predictions, prediction_index_entry
+from .prediction import PredictionSnapshots, prediction_index_entry
 from .tier import classify_tier
 from .validate import pairwise_concordance_for_teams
 
-# Single scoring engine: the incremental ladder (see the README, 评分算法).
 # Engine names are never shown in the UI; this string only stamps the meta.json
 # provenance field.
-ENGINE = "incremental"
+ENGINE = BlendRatingEngine.name
 
 # A player must have at least this many rated contests to carry a display rating
 # and to appear on the leaderboard. A single rated contest is enough (a score
@@ -206,7 +199,7 @@ def _round(value):
     return value
 
 
-def predicted_ranks(scores: list[float]) -> list[int]:
+def predicted_ranks(scores: list[float | None]) -> list[int | None]:
     """1-based competition-style ranks from predicted scores (higher = better).
 
     A stable descending sort: the strongest predicted team is rank 1. Ties get
@@ -215,8 +208,8 @@ def predicted_ranks(scores: list[float]) -> list[int]:
     """
     n = len(scores)
     # Stable sort of team indices by descending score (mergesort-style stable).
-    order = sorted(range(n), key=lambda i: (-scores[i], i))
-    ranks = [0] * n
+    order = sorted((i for i in range(n) if scores[i] is not None), key=lambda i: (-scores[i], i))
+    ranks = [None] * n
     prev_score = None
     current_rank = 0
     for position, team_index in enumerate(order):
@@ -512,7 +505,7 @@ class _PlayerAcc:
         self.skill_evidence: list[dict] = []
 
 
-def _perf_tail(engine: IncrementalEngine, member_key: str):
+def _perf_tail(engine: BlendRatingEngine, member_key: str):
     """The ladder engine's just-recorded performance for a member, or ``None``.
 
     Called immediately after ``engine.process_contest``, so ``last_perf`` is
@@ -526,71 +519,42 @@ def _perf_tail(engine: IncrementalEngine, member_key: str):
     return state["last_perf"]
 
 
-def _display_state(engine: IncrementalEngine, member_key: str):
-    """Ladder ``(display, expect, contests)`` for a member, or ``None``.
-
-    ``display`` is the user-facing score, which is the raw expectation ``E``
-    itself (everyone starts at 1400); ``expect`` is that same internal ``E``.
-    """
-    state = engine._players.get(member_key)  # noqa: SLF001 - read-only snapshot
+def _display_state(engine: BlendRatingEngine, member_key: str):
+    """Both legacy chart and table fields expose the same published score."""
+    state = engine._players.get(member_key)
     if state is None:
         return None
-    return (
-        display_score(state["expect"], state["contests"]),
-        state["expect"],
-        state["contests"],
-    )
+    score = engine.rating(member_key)
+    return score, score, state['contests']
 
 
-def _member_mu(engine: IncrementalEngine, member_key: str):
-    """Ladder expectation ``E`` for a member, or ``None`` if unseen.
-
-    The pre-contest team rating shown on the detail view (``preRating``) is the
-    LSE of members' expectations, matching the engine's own team-strength /
-    prediction口径.
-    """
-    state = engine._players.get(member_key)  # noqa: SLF001 - read-only snapshot
-    return state["expect"] if state is not None else None
-
-
-def _team_pre_rating(engine: IncrementalEngine, team) -> float | None:
-    """Pre-contest team rating: LSE of members' pre-update expectations ``E``.
-
-    Returns ``None`` for a ghost team (no roster). Members unseen before this
-    contest fall back to the initial expectation (the same value the engine
-    itself would seed them at), so a team of brand-new players reports the
-    initial LSE rather than ``None``.
-    """
-    if not team.members:
-        return None
-    mus = [
-        mu if (mu := _member_mu(engine, m.key)) is not None
-        else PRIOR_MU
-        for m in team.members
-    ]
-    return perf.lse_aggregate(mus)
-
-
-def _team_rating_sd(engine: IncrementalEngine, team) -> float | None:
+def _team_rating_sd(counts, team) -> float | None:
     """Conservative uncertainty proxy used only by the thirteen-axis model."""
-
     if not team.members:
         return None
-    counts = []
-    for member in team.members:
-        state = engine._players.get(member.key)  # noqa: SLF001 - read-only snapshot
-        if state is not None:
-            try:
-                counts.append(max(0.0, float(state.get("contests", 0))))
-            except (TypeError, ValueError):
-                counts.append(0.0)
-    if not counts or max(counts) <= 0:
-        return 400.0
-    history = sum(counts) / len(counts)
-    return max(100.0, min(400.0, 400.0 / math.sqrt(max(history, 1.0))))
+    played = [counts[m.key] for m in team.members if m.key in counts]
+    history = sum(played) / len(played) if played else 0.
+    return max(100., 400. / math.sqrt(max(history, 1.)))
 
 
-def _team_skill_member_weights(engine: IncrementalEngine, team) -> list[float]:
+def _snapshots(contests, engine, predictions):
+    """Freeze all predictions on a Beijing calendar day before the first update."""
+    for day, events in groupby(contests, key=lambda c: day_start(c.start_at)):
+        if predictions is not None:
+            predictions.capture(engine, day)
+        snapshots = []
+        for contest in events:
+            scores = engine.predict_scores(contest)
+            keys = {m.key for t in contest.teams if engine._counts(t) for m in t.members}
+            known = {k: engine.rating(k, contest.start_at) for k in keys if k in engine._players}
+            counts = {k: engine._players[k]['contests'] for k in known}
+            snapshots.append((contest, scores, known, counts))
+        yield from snapshots
+    if predictions is not None:
+        predictions.capture(engine, None)
+
+
+def _team_skill_member_weights(engine: BlendRatingEngine, team) -> list[float]:
     """Split one team-level outcome into conservative member evidence.
 
     The source data contains a solve flag for the team, not for each person.
@@ -604,18 +568,9 @@ def _team_skill_member_weights(engine: IncrementalEngine, team) -> list[float]:
 
 
 def _team_mu_delta(
-    engine: IncrementalEngine, team, pre_member_expect: dict[str, float]
+    engine: BlendRatingEngine, team, pre_member_expect: dict[str, float]
 ) -> float | None:
-    """Average change in members' internal expectation ``E`` across this contest.
-
-    ``pre_member_expect`` maps member key -> that member's pre-update expectation
-    ``E`` (INITIAL_EXPECT for never-seen players). The post-update ``E`` is read
-    back from the engine after it processed the contest, so the 变化 column is the
-    team's real internal movement (display == ``E``, so this is also the displayed
-    change). A member gated out of the contest keeps the same ``E`` and so
-    contributes 0. Returns the mean per-member delta, or ``None`` for a ghost team
-    (no roster).
-    """
+    """Mean change of the published score, using 1400 for debutants."""
     if not team.members:
         return None
     deltas = []
@@ -623,7 +578,7 @@ def _team_mu_delta(
         state = engine._players.get(member.key)  # noqa: SLF001 - snapshot
         if state is None:
             continue
-        post = state["expect"]
+        post = engine.rating(member.key)
         pre = pre_member_expect.get(member.key, PRIOR_MU)
         deltas.append(post - pre)
     if not deltas:
@@ -646,6 +601,7 @@ def replay_and_collect(
     data_root: str,
     problem_manifest: Mapping[str, object] | None = None,
     problem_catalog: Mapping[str, object] | None = None,
+    predictions=None,
 ):
     """Time-ordered replay collecting everything the contract files need.
 
@@ -654,7 +610,7 @@ def replay_and_collect(
     _PlayerAcc. The engine is driven exactly like the validator: predict
     (pre-update), then process, with no look-ahead leakage.
     """
-    engine = IncrementalEngine()
+    engine = BlendRatingEngine()
     problem_manifest = problem_manifest or {
         "version": "problem-types-none",
         "problems": {},
@@ -668,10 +624,8 @@ def replay_and_collect(
     players: dict[str, _PlayerAcc] = {}
     problem_rating_observations: dict[str, list[dict[str, object]]] = {}
 
-    for contest in contests:
+    for contest, scores, pre_member_expect, counts in _snapshots(contests, engine, predictions):
         slug = contest_slug(contest.id)
-        # 1) Predict before update -> predictedRank + concordance (no leakage).
-        scores = engine.predict_scores(contest)
         pred_rank = predicted_ranks(scores)
         # Contest-level review metrics use the same effective sample as the
         # validator: participated, rostered teams only.
@@ -725,9 +679,7 @@ def replay_and_collect(
         # Capture the team baseline before processing this contest.  The
         # thirteen-axis model uses this same pre-event scale and estimates only a
         # personal axis residual.
-        pre_team_rating = [
-            _team_pre_rating(engine, team) for team in contest.teams
-        ]
+        pre_team_rating = scores
         # Problem-type evidence is also derived from raw statuses.  It is kept
         # transiently on each player's accumulator and compacted into a skill
         # panel after both participation modes have been replayed.
@@ -749,9 +701,9 @@ def replay_and_collect(
                         team_pre_rating=(
                             pre_team_rating[idx] if idx < len(pre_team_rating) else None
                         ),
-                        player_pre_rating=_member_mu(engine, _member.key),
+                        player_pre_rating=pre_member_expect.get(_member.key),
                         team_rating_sd=(
-                            _team_rating_sd(engine, team)
+                            _team_rating_sd(counts, team)
                             if idx < len(contest.teams) else None
                         ),
                         evidence_weight=(
@@ -765,24 +717,9 @@ def replay_and_collect(
                 )
             team_skill_evidence.append(per_member)
 
-        # Snapshot every member's pre-update internal expectation ``E`` (before
-        # processing) so the per-team muDelta (post - pre mean of ``E``) can be
-        # computed without look-ahead leakage. Unseen players fall back to the
-        # engine's seed expectation (INITIAL_EXPECT), so their first contest
-        # reports the real ``E`` step rather than the display "unlock".
-        pre_member_expect: dict[str, float] = {}
-        # Pre-contest rated-contest count per member, so a history row can record
-        # whether this contest actually counted (a gated-out / display-only row is
-        # unrated and renders its score columns as "—").
-        pre_contests: dict[str, int] = {}
-        for team in contest.teams:
-            for member in team.members:
-                mu = _member_mu(engine, member.key)
-                pre_member_expect[member.key] = (
-                    mu if mu is not None else PRIOR_MU
-                )
-                state = engine._players.get(member.key)  # noqa: SLF001
-                pre_contests[member.key] = state["contests"] if state else 0
+        # Preserve actual rated-count increments even for multiple events on one day.
+        pre_contests = {m.key: engine._players[m.key]["contests"]
+                        for t in contest.teams for m in t.members if m.key in engine._players}
 
         # Collect leakage-free item responses against each team's pre-contest
         # rating. Explicitly missing statuses are excluded; FB is accepted.
@@ -792,6 +729,8 @@ def replay_and_collect(
                 if not team.official or not getattr(team, "participated", True):
                     continue
                 rating = pre_team_rating[team_index]
+                if rating is None and team.members:
+                    rating = PRIOR_MU
                 if rating is None or team_index >= len(raw_rows):
                     continue
                 statuses = raw_rows[team_index].get("statuses") if isinstance(raw_rows[team_index], Mapping) else None
@@ -860,8 +799,8 @@ def replay_and_collect(
                         acc.skill_evidence.extend(per_member[member_index])
 
                 state = _display_state(engine, member.key)
-                # rating_after = displayed ladder score (the 赛后分 column);
-                # mu_after = internal expectation E (the chart's smooth μ line).
+                # rating_after = published v2 score (the 赛后分 column);
+                # mu_after = published v2 score (the chart's smooth μ line).
                 rating_after = state[0] if state else None
                 mu_after = state[1] if state else None
                 member_perf = _perf_tail(engine, member.key)
@@ -1007,7 +946,7 @@ def replay_and_collect(
     return contest_docs, players, engine
 
 
-def replay_official(contests, medal_contest_ids=None):
+def replay_official(contests, medal_contest_ids=None, predictions=None):
     """Official-only replay: board, histories, team docs, and contest metrics.
 
     Runs the engine with ``official_only=True`` so 打星 / official:false teams are
@@ -1015,7 +954,7 @@ def replay_official(contests, medal_contest_ids=None):
     everything the 正式参赛 口径 needs, all computed over the official subset:
 
     * ``history[key][slug]`` -- per member: this contest's recovered perf,
-      post-contest display rating / internal E, rank among official teams (1224
+      post-contest display rating / published score, rank among official teams (1224
       over the official subset), official team count, and whether it counted
       (``rated``; a gated-out row is unrated).
     * ``contest_teams[slug][team_index]`` -- per official team: ``predictedRank``
@@ -1031,7 +970,7 @@ def replay_official(contests, medal_contest_ids=None):
     positive medal rule. When omitted, direct callers retain the historical
     non-network default; the production exporter always supplies the set.
 
-    Contests sharing the exact same ``start_at`` are all snapshotted before any
+    Contests on the same Beijing calendar day are all snapshotted before any
     of them updates the engine. This prevents an arbitrary ID/order tie-break
     from leaking one simultaneous result into another contest's prediction or
     strength metrics.
@@ -1039,140 +978,93 @@ def replay_official(contests, medal_contest_ids=None):
     Returns ``(history, contest_teams, contest_metrics, engine)``; ``engine`` is
     the terminal official engine (for the board).
     """
-    engine = IncrementalEngine(official_only=True)
+    engine = BlendRatingEngine(official_only=True)
     history: dict[str, dict[str, dict]] = {}
     contest_teams: dict[str, dict[int, dict]] = {}
     contest_metrics: dict[str, dict] = {}
 
-    for _, simultaneous in groupby(contests, key=lambda contest: contest.start_at):
-        snapshots = []
+    for contest, scores, pre_member_expect, counts in _snapshots(contests, engine, predictions):
+        slug = contest_slug(contest.id)
+        official_idx = [
+            i
+            for i, team in enumerate(contest.teams)
+            if engine._counts(team)  # noqa: SLF001
+        ]
+        counted = [contest.teams[i] for i in official_idx]
+        official_scores = [scores[i] for i in official_idx]
+        pred_official = predicted_ranks(official_scores)
+        official_ranks = rerank_1224(counted)
 
-        # Freeze every pre-contest view in this timestamp group first.
-        for contest in simultaneous:
-            slug = contest_slug(contest.id)
-            official_idx = [
-                i
-                for i, team in enumerate(contest.teams)
-                if engine._counts(team)  # noqa: SLF001
-            ]
-            counted = [contest.teams[i] for i in official_idx]
-            scores = engine.predict_scores(contest)
-            official_scores = [scores[i] for i in official_idx]
-            pred_official = predicted_ranks(official_scores)
-            official_ranks = rerank_1224(counted)
-
-            pre_member_expect: dict[str, float] = {}
-            pre_contests: dict[str, int] = {}
-            known_members = []
-            for team in counted:
-                known = 0
-                for member in team.members:
-                    mu = _member_mu(engine, member.key)
-                    pre_member_expect[member.key] = (
-                        mu if mu is not None else PRIOR_MU
-                    )
-                    state = engine._players.get(member.key)  # noqa: SLF001
-                    contests_before = state["contests"] if state else 0
-                    pre_contests[member.key] = contests_before
-                    if contests_before > 0:
-                        known += 1
-                known_members.append(known)
-
-            pre_team_rating = [_team_pre_rating(engine, team) for team in counted]
-            metric_teams = [
-                MetricTeam(
-                    rating=official_scores[j],
-                    actual_rank=official_ranks[j],
-                    known_members=known_members[j],
-                )
-                for j in range(len(counted))
-            ]
-            if medal_contest_ids is None:
-                awards_medals = not _is_online_prelim(contest)
-            else:
-                awards_medals = (
-                    contest.id in medal_contest_ids
-                    and not _is_online_prelim(contest)
-                )
-            contest_metrics[slug] = compute_contest_metrics(
-                metric_teams,
-                awards_medals=awards_medals,
+        pre_contests = {m.key: engine._players[m.key]["contests"]
+                        for t in counted for m in t.members if m.key in engine._players}
+        known_members = [sum(counts.get(m.key, 0) > 0 for m in t.members) for t in counted]
+        pre_team_rating = official_scores
+        metric_teams = [
+            MetricTeam(
+                rating=official_scores[j] if official_scores[j] is not None else PRIOR_MU,
+                actual_rank=official_ranks[j],
+                known_members=known_members[j],
             )
-            snapshots.append(
-                {
-                    "contest": contest,
-                    "slug": slug,
-                    "official_idx": official_idx,
-                    "counted": counted,
-                    "predicted": pred_official,
-                    "ranks": official_ranks,
-                    "pre_member_expect": pre_member_expect,
-                    "pre_contests": pre_contests,
-                    "pre_team_rating": pre_team_rating,
-                    "known_members": known_members,
-                }
+            for j in range(len(counted))
+        ]
+        if medal_contest_ids is None:
+            awards_medals = not _is_online_prelim(contest)
+        else:
+            awards_medals = (
+                contest.id in medal_contest_ids
+                and not _is_online_prelim(contest)
             )
+        contest_metrics[slug] = compute_contest_metrics(
+            metric_teams,
+            awards_medals=awards_medals,
+        )
+        official_count = len(counted)
 
-        # Preserve the established rating engine's chronological update order,
-        # using only the frozen data above for public pre-contest fields.
-        for snapshot in snapshots:
-            contest = snapshot["contest"]
-            slug = snapshot["slug"]
-            official_idx = snapshot["official_idx"]
-            counted = snapshot["counted"]
-            pred_official = snapshot["predicted"]
-            official_ranks = snapshot["ranks"]
-            pre_member_expect = snapshot["pre_member_expect"]
-            pre_contests = snapshot["pre_contests"]
-            pre_team_rating = snapshot["pre_team_rating"]
-            known_members = snapshot["known_members"]
-            official_count = len(counted)
+        engine.process_contest(contest)
 
-            engine.process_contest(contest)
-
-            team_map: dict[int, dict] = {}
-            for j, team in enumerate(counted):
-                i = official_idx[j]
-                team_perf = (
-                    _perf_tail(engine, team.members[0].key)
-                    if team.members
-                    else None
+        team_map: dict[int, dict] = {}
+        for j, team in enumerate(counted):
+            i = official_idx[j]
+            team_perf = (
+                _perf_tail(engine, team.members[0].key)
+                if team.members
+                else None
+            )
+            mu_delta = _team_mu_delta(engine, team, pre_member_expect)
+            pre_rating = pre_team_rating[j]
+            team_map[i] = {
+                "predictedRank": pred_official[j],
+                "perf": _round(team_perf) if team_perf is not None else None,
+                "preRating": (
+                    _round(pre_rating) if pre_rating is not None else None
+                ),
+                "muDelta": _round(mu_delta) if mu_delta is not None else None,
+                "rank": official_ranks[j],
+                "knownMembers": known_members[j],
+            }
+            for member in team.members:
+                disp = _display_state(engine, member.key)
+                if disp is None:
+                    continue
+                member_perf = _perf_tail(engine, member.key)
+                state = engine._players.get(member.key)  # noqa: SLF001
+                rated = (
+                    bool(state)
+                    and state["contests"] > pre_contests.get(member.key, 0)
                 )
-                mu_delta = _team_mu_delta(engine, team, pre_member_expect)
-                pre_rating = pre_team_rating[j]
-                team_map[i] = {
-                    "predictedRank": pred_official[j],
-                    "perf": _round(team_perf) if team_perf is not None else None,
-                    "preRating": (
-                        _round(pre_rating) if pre_rating is not None else None
+                history.setdefault(member.key, {})[slug] = {
+                    "perf": (
+                        _round(member_perf)
+                        if member_perf is not None
+                        else None
                     ),
-                    "muDelta": _round(mu_delta) if mu_delta is not None else None,
+                    "rating_after": _round(disp[0]),
+                    "mu_after": _round(disp[1]),
                     "rank": official_ranks[j],
-                    "knownMembers": known_members[j],
+                    "team_count": official_count,
+                    "rated": rated,
                 }
-                for member in team.members:
-                    disp = _display_state(engine, member.key)
-                    if disp is None:
-                        continue
-                    member_perf = _perf_tail(engine, member.key)
-                    state = engine._players.get(member.key)  # noqa: SLF001
-                    rated = (
-                        bool(state)
-                        and state["contests"] > pre_contests.get(member.key, 0)
-                    )
-                    history.setdefault(member.key, {})[slug] = {
-                        "perf": (
-                            _round(member_perf)
-                            if member_perf is not None
-                            else None
-                        ),
-                        "rating_after": _round(disp[0]),
-                        "mu_after": _round(disp[1]),
-                        "rank": official_ranks[j],
-                        "team_count": official_count,
-                        "rated": rated,
-                    }
-            contest_teams[slug] = team_map
+        contest_teams[slug] = team_map
 
     return history, contest_teams, contest_metrics, engine
 
@@ -1255,20 +1147,6 @@ def build_archive_contest_docs(load, data_root, problem_manifest=None, problem_c
 # --------------------------------------------------------------------------- #
 
 
-def _final_state(engine: IncrementalEngine, key: str):
-    """Terminal ladder ``(rating, expect, contests)`` or ``None`` if unseen.
-
-    ``rating`` is the displayed ladder score; ``expect`` is the internal
-    expectation E (kept only for diagnostics, not exported).
-    """
-    state = engine._players.get(key)  # noqa: SLF001 - read-only snapshot
-    if state is None:
-        return None
-    contests = state["contests"]
-    rating = display_score(state["expect"], contests)
-    return rating, state["expect"], contests
-
-
 def _compact_medals(per_tier) -> dict:
     """Drop zero-medal tiers from one player's ``{tier: {gold,silver,bronze}}``.
 
@@ -1331,7 +1209,7 @@ def build_player_records(
     skill_evidence: dict[str, list[dict]] = {}
     for key, acc in players.items():
         contests = len(acc.history)
-        state = _final_state(engine, key)
+        state = _display_state(engine, key)
         rated = contests >= MIN_RATED_CONTESTS
 
         if state is not None and rated:
@@ -1466,7 +1344,7 @@ def replay_schools(contests):
 def build_schools(school_engine, min_contests=MIN_RATED_CONTESTS) -> list[dict]:
     """Build the 学校榜 rows: ``{org, rating, contests}`` ordered by rating desc.
 
-    ``rating`` is the conservative TrueSkill-family score (``mu - k*sigma``)
+    ``rating`` is the season-weighted school score
     rounded to the contract precision; the engine's leaderboard already sorts by
     full-precision rating, so the order is stable.
     """
@@ -1758,7 +1636,7 @@ def build_leaderboard(engine, min_contests=MIN_RATED_CONTESTS):
 
     This reuses the engine's leaderboard output directly (no re-derivation), so
     the board is exactly what the CLI/report would produce. ``rating`` is the
-    displayed ladder score.
+    published v2 score.
     """
     board = []
     for player in engine.leaderboard(min_contests=min_contests):
@@ -2132,9 +2010,6 @@ def _write_skill_leaderboard_assets(out_dir: str, records) -> int:
     thread.
     """
     root = os.path.join(out_dir, "skill-leaderboards")
-    # ``write_bundle`` creates the compact combined ``index.json`` before
-    # calling this helper.  Keep it alongside the per-axis files; resetting the
-    # directory here would erase that public contract.
     os.makedirs(root, exist_ok=True)
     file_count = 0
     for mode in ("all", "official"):
@@ -2286,6 +2161,8 @@ def write_bundle(
     meta = {
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "engine": ENGINE,
+        "ratingCutoff": engine.cutoff.isoformat() if engine.cutoff else None,
+        "schoolEngine": "school-v2-seasonal",
         "counts": {
             "contests": len(contest_docs),
             "archiveContests": sum(bool(doc.get("archiveOnly")) for doc in contest_docs),
@@ -2410,15 +2287,12 @@ def write_bundle(
     # Phase 2: Paginated skill leaderboards for on-demand loading
     file_count += _write_skill_leaderboard_paginated(out_dir, records)
     
-    # Keep a complete manifest for diagnostics and future server-side paging;
-    # the UI requests the smaller per-axis files above.
-    _dump_json(
-        os.path.join(out_dir, "skill-leaderboards", "index.json"),
-        build_skill_leaderboard_index(records),
-    )
-    file_count += 1
+    # The per-axis files above replace the legacy 88 MB combined index.
+    legacy = os.path.join(out_dir, "skill-leaderboards", "index.json")
+    if os.path.isfile(legacy):
+        os.remove(legacy)
 
-    # schools.json (学校榜: Bayesian reliable-level school ranking)
+    # schools.json (season-weighted school ranking)
     if schools is not None:
         _dump_json(os.path.join(out_dir, "schools.json"), schools)
         file_count += 1
@@ -2509,12 +2383,16 @@ def run(args) -> int:
         flush=True,
     )
 
+    predictions = PredictionSnapshots(PREDICTION_SPECS)
     contest_docs, players, engine = replay_and_collect(
         load.contests,
         args.data,
+        predictions=predictions,
         problem_manifest=problem_manifest,
         problem_catalog=problem_catalog,
     )
+
+    print(f"All-participation replay and item calibration: {time.perf_counter() - started:.2f}s", flush=True)
 
     # Tiered gold/silver/bronze medals, re-derived read-only from the raw srk
     # standings. Reuse the existing LoadResult so medals share the pipeline's
@@ -2538,7 +2416,7 @@ def run(args) -> int:
         official_contest_teams,
         official_contest_metrics,
         engine_official,
-    ) = replay_official(load.contests, medal_contest_ids=medal_contest_ids)
+    ) = replay_official(load.contests, medal_contest_ids=medal_contest_ids, predictions=predictions)
     official_board = build_leaderboard(engine_official)
     main_board = build_leaderboard(engine)
     print(f"Official-only board: {len(official_board)} rated players.", flush=True)
@@ -2555,8 +2433,7 @@ def run(args) -> int:
             )
         return prediction_medal_cache[included_contest_ids]
 
-    prediction_docs = build_predictions(
-        PREDICTION_SPECS,
+    prediction_docs = predictions.documents(
         load.contests,
         medals=medals,
         medal_history_provider=prediction_medal_history,
@@ -2571,7 +2448,7 @@ def run(args) -> int:
         "officialRating": {row["key"]: row["rating"] for row in official_board},
     }
 
-    # 学校榜: Bayesian reliable-level school rating over the same contest set,
+    # 学校榜: Season-weighted school rating over the same contest set,
     # plus each school's per-contest results for the 学校成绩 view.
     school_engine, school_history = replay_schools(load.contests)
     schools = build_schools(school_engine)
@@ -2605,6 +2482,7 @@ def run(args) -> int:
         board_ranks=board_ranks,
         problem_types_version=problem_manifest.get("version"),
     )
+    print(f"Built player records after {time.perf_counter() - started:.2f}s", flush=True)
     file_count = write_bundle(
         args.out,
         contest_docs,
@@ -2640,7 +2518,15 @@ def run(args) -> int:
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return run(args)
+    # The exporter keeps millions of acyclic dicts alive until serialization.
+    # Avoid scanning the entire corpus repeatedly during this one-shot run.
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        return run(args)
+    finally:
+        if enabled:
+            gc.enable()
 
 
 if __name__ == "__main__":

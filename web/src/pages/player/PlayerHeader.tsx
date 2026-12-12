@@ -45,7 +45,7 @@ export function PlayerHeader({ player }: PlayerHeaderProps) {
 
       <div className="player-scores">
         <div className="player-score player-score--c">
-          <span className="player-score__tag">阶梯分</span>
+          <span className="player-score__tag">预测分</span>
           <span className="player-score__value tnum">
             {hasRating ? formatScore(player.rating) : '—'}
           </span>

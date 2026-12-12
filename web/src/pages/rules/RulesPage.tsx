@@ -1,230 +1,181 @@
 import { Link } from 'react-router-dom'
 import { RuleDraw } from '../../components/ui'
 
-/**
- * 积分规则页（route: #/rules）。以公式为主说明算法：选手从 1400 起步、逐场累积，
- * 末尾另说明学校榜的贝叶斯零和规则（各校从 1500 起步）。公式中的常量分别与
- * `src/xcpc_rating/engines/incremental.py`（选手）与 `engines/school.py`（学校）
- * 保持一致 —— 调整引擎参数时应同步本页。
- */
+/** 选手分使用 blend_v2.json 的冻结参数，学校榜与选手分共用 blend_features.py 的表现尺度。 */
 export default function RulesPage() {
   return (
     <div className="page-enter rules">
-      {/* hero */}
       <section className="wrap phead">
         <span className="eyebrow eyebrow--oxford">计分方法</span>
         <h1 className="display">积分规则</h1>
         <p className="subtle">
-          每位选手的积分由历次赛场表现按时间顺序逐场累积而成。下面给出完整的计算公式与边界规则。
+          正式参赛榜上的个人积分就是 BlendRating v2.0 的预测分。榜单按最新比赛日的次日零点（北京时间）计算。
         </p>
       </section>
 
-      {/* 计算公式 */}
+      {/* 选手榜 */}
       <section className="wrap" style={{ paddingTop: 16, paddingBottom: 56 }}>
         <div className="section-label">
-          <span className="eyebrow">计算公式</span>
+          <span className="eyebrow">选手积分</span>
           <RuleDraw className="section-label__rule" />
         </div>
-
         <p className="rules-lead">
-          每场比赛分两步：先由全场名次<strong>反推</strong>出每支队伍的表现分，
-          再据此更新每位选手的积分。下式均在 Elo 尺度（400 分一档、对数底 10）下计算。
+          两榜共用 <b>blend-v2</b> 的冻结参数，各自独立计算基础期望、个人历史和学校先验。
+          只有在计算时点之前开赛的比赛才会纳入。
+        </p>
+        <div className="rules-grid">
+          <div className="spec-card">
+            <h4 className="spec-card__h">正式参赛（默认）</h4>
+            <p className="spec-card__p">排除打星队，按正式参赛队伍重排名次。选手的打星场次不计入个人历史。</p>
+          </div>
+          <div className="spec-card">
+            <h4 className="spec-card__h">全部参赛</h4>
+            <p className="spec-card__p">打星队也参与排名和计分。同一位选手在两榜的积分可能不同。</p>
+          </div>
+        </div>
+
+        <p className="formula-cap">① 个人分如何计算</p>
+        <div className="formula-stack">
+          <div className="frow">
+            <span className="frow__label">主分</span>
+            <div className="frow__eq serif">主分 = Q(0.43 × H + 0.57 × F)</div>
+          </div>
+          <div className="frow">
+            <span className="frow__label">个人分 R</span>
+            <div className="frow__eq serif">R = Q(0.93 × 主分 + 0.07 × C)</div>
+          </div>
+        </div>
+        <div className="legend-grid">
+          <div><b>H</b>历史分，综合基础期望、历次表现和参赛经历等 18 个特征</div>
+          <div><b>F</b>近期状态分，近期比赛的表现权重更高</div>
+          <div><b>C</b>补充分，使用含解题表现、过往队友和赛场强度在内的 52 个特征</div>
+          <div><b>Q</b>保留两位小数。H、F、C 也各自保留两位小数后再合成</div>
+        </div>
+        <p className="rules-lead">
+          模型根据名次在全场的相对位置衡量表现，并列时取并列区间的中点。历史表现按赛事级别加权，随时间衰减。
+          网络预选赛计入近期网赛统计的概率在赛后第 75 至 165 天从 100% 平滑降至零。
+          即使本人没有新的比赛，时间推移或同校队伍的新成绩也可能改变个人分。
         </p>
 
-        <p className="formula-cap">① 反推表现分（每队一个）</p>
+        <p className="formula-cap">② 赛前如何预测队伍排名</p>
+        <p className="rules-lead">
+          两榜按北京时间划分比赛日，分别冻结赛前个人分。<strong>同日各场只使用当天零点前的比赛记录</strong>，当天赛果不影响当天的预测。
+          用归一化 LSE400 聚合个人分，按未舍入的队伍分从高到低排名。
+        </p>
         <div className="formula-stack">
           <div className="frow">
-            <span className="frow__label">队伍强度</span>
-            <div className="frow__eq serif">R = 400 × log<sub>10</sub>( Σ 10^(E<sub>k</sub> / 400) )</div>
-          </div>
-          <div className="frow">
-            <span className="frow__label">期望名次</span>
-            <div className="frow__eq serif">
-              g(R) = 1 + Σ 1 / ( 1 + 10^((R − R<sub>j</sub>) / 400) )， seed = g(R<sub>本队</sub>)
-            </div>
-          </div>
-          <div className="frow">
-            <span className="frow__label">目标名次</span>
-            <div className="frow__eq serif">m = √( seed × 实际名次 )</div>
-          </div>
-          <div className="frow">
-            <span className="frow__label">队伍表现分</span>
-            <div className="frow__eq serif">P = g<sup>−1</sup>(m)</div>
-          </div>
-          <div className="frow">
-            <span className="frow__label">个人表现分</span>
-            <div className="frow__eq serif">
-              表现分 = P − 团队偏移 （团队偏移 = 400 × log<sub>10</sub> 队伍人数）
-            </div>
+            <span className="frow__label">队伍分 T</span>
+            <div className="frow__eq serif">T = 400 × log<sub>10</sub>( (Σ 10^(R<sub>i</sub> / 400)) / n )</div>
           </div>
         </div>
-
-        <p className="formula-cap">② 更新积分（每位队员）</p>
-        <div className="formula-stack">
-          <div className="frow">
-            <span className="frow__label">单场调整</span>
-            <div className="frow__eq serif">调整 = k × ( 表现分 − E )</div>
-          </div>
-          <div className="frow">
-            <span className="frow__label">达预期不扣分</span>
-            <div className="frow__eq serif">
-              名次 ≤ 预测名次 ⇒ 调整 = max( 调整,&nbsp; 0 )
-            </div>
-          </div>
-          <div className="frow">
-            <span className="frow__label">步长 k</span>
-            <div className="frow__eq serif">
-              k = min( 0.40 × w,&nbsp; 0.85 )
-            </div>
-          </div>
-          <div className="frow">
-            <span className="frow__label">防通胀微调</span>
-            <div className="frow__eq serif">
-              全场调整统一平移并分摊到每位选手：省赛净和 = 0（零和不通胀）；区域赛 / 邀请赛 / 决赛每场额外注入一份净分（决赛最多、区域次之、邀请再次），体现含金量
-            </div>
-          </div>
-          <div className="frow">
-            <span className="frow__label">更新</span>
-            <div className="frow__eq serif">E ← E + 调整 + 微调</div>
-          </div>
-          <div className="frow">
-            <span className="frow__label">显示分</span>
-            <div className="frow__eq serif">显示分 = E （人人从 1400 起步）</div>
-          </div>
-        </div>
-
-        <div className="legend-grid">
-          <div><b>R</b>队伍强度，由各队员内部分 E<sub>k</sub> 聚合（一支三人新队约 1590.85）</div>
-          <div><b>E<sub>k</sub></b>队员内部预期水平 = 显示分，初始 1400</div>
-          <div><b>Σ</b>队伍强度对本队队员求和；g(R) 对全场其他队伍求和</div>
-          <div><b>R<sub>j</sub></b>全场其他队伍的强度；seed 为期望名次</div>
-          <div><b>名次</b>该场实际名次；预测名次按队伍强度降序排定</div>
-          <div><b>w</b>比赛权重（决赛 1.5 / 区域赛 1.3 / 邀请赛 0.8 / 省赛 0.7；见下表）</div>
-          <div><b>团队偏移</b>= 400 × log<sub>10</sub>(队伍人数)：三人队 190.85 / 两人队 120.4 / 一人队 0</div>
-        </div>
+        <p className="rules-lead">
+          只对<strong>已有个人分的队员</strong>求和，n 为这些队员的人数。例如两人各 1600 分，第三人缺分，
+          队伍分仍为 1600。全队缺分时不参与预测排名。
+        </p>
       </section>
 
-      {/* 比赛分级 */}
+      {/* 内部基础期望 */}
       <section className="band--2">
         <div className="wrap" style={{ paddingTop: 56, paddingBottom: 56 }}>
           <div className="section-label">
-            <span className="eyebrow">比赛分级</span>
+            <span className="eyebrow">内部基础期望 E</span>
             <RuleDraw className="section-label__rule" />
           </div>
           <p className="rules-lead">
-            比赛按含金量分四档，决定单场调整的速度（公式中的 w）。级别越高牵引越快 ——
-            决赛、区域赛的上升与回落都快于邀请赛、省赛，因此高水平选手主要在区域赛 /
-            决赛拉开身位，而邀请赛、省赛对积分的影响被刻意调小。
+            E 从 1400 起步，是计算个人分 R 的一项输入。每场比赛先根据赛前 E 和实际名次反推队伍表现分 P，
+            再用同一个 P 更新符合条件的队员各自的 E。
+          </p>
+
+          <p className="formula-cap">① 从队伍名次反推表现分</p>
+          <div className="formula-stack">
+            <div className="frow">
+              <span className="frow__label">基础强度 B</span>
+              <div className="frow__eq serif">B = LSE400(队员的赛前 E)，首次参赛的队员按 1400 计算</div>
+            </div>
+            <div className="frow">
+              <span className="frow__label">期望名次</span>
+              <div className="frow__eq serif">g(x) = 0.5 + Σ 1 / (1 + 10^((x − B<sub>j</sub>) / 400))</div>
+            </div>
+            <div className="frow">
+              <span className="frow__label">表现分 P</span>
+              <div className="frow__eq serif">g(P) = √(g(B) × 实际名次)</div>
+            </div>
+          </div>
+          <p className="rules-lead">
+            计算 E 时，先排除全员都不符合下表更新条件的队伍，再重排名次。
+            求和范围为剩余全部队伍（含本队），B<sub>j</sub> 为第 j 队的基础强度。
+          </p>
+
+          <p className="formula-cap">② 更新每位计分选手的 E</p>
+          <div className="formula-stack">
+            <div className="frow">
+              <span className="frow__label">步长 k</span>
+              <div className="frow__eq serif">k = min(0.85, 0.40 × w × (1 + 0.6 × 0.5<sup>t</sup>))</div>
+            </div>
+            <div className="frow">
+              <span className="frow__label">个人调整</span>
+              <div className="frow__eq serif">调整 = k × (P − E)</div>
+            </div>
+            <div className="frow">
+              <span className="frow__label">达预期保护</span>
+              <div className="frow__eq serif">实际名次 ≤ 按 B 降序排出的名次 ⇒ 调整 = max(调整, 0)</div>
+            </div>
+            <div className="frow">
+              <span className="frow__label">全场平移</span>
+              <div className="frow__eq serif">平移量 = (净注入额 − Σ 调整) / 本场计分人数</div>
+            </div>
+            <div className="frow">
+              <span className="frow__label">更新</span>
+              <div className="frow__eq serif">E ← E + 调整 + 平移量</div>
+            </div>
+          </div>
+          <p className="rules-lead">
+            t 为该选手此前实际更新 E 的场次，w 为比赛权重。达预期保护只作用于平移前的调整，
+            平移后 E 仍可能下降。
           </p>
           <div className="board-card" style={{ marginTop: 22 }}>
             <table className="tbl">
-              <colgroup>
-                <col />
-                <col style={{ width: '130px' }} />
-                <col />
-              </colgroup>
               <thead>
                 <tr>
                   <th>级别</th>
                   <th className="right">权重 w</th>
-                  <th>范围</th>
+                  <th className="right">净注入额</th>
+                  <th>更新 E 的条件</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
                   <td><b>决赛</b></td>
                   <td className="right score-strong">1.5×</td>
-                  <td className="muted">EC-Final、CCPC 总决赛</td>
+                  <td className="right">20000</td>
+                  <td className="muted">无门槛</td>
                 </tr>
                 <tr>
                   <td><b>区域赛</b></td>
                   <td className="right score-strong">1.3×</td>
-                  <td className="muted">常规 ICPC / CCPC 区域赛站点，以及各赛季网络预选赛</td>
+                  <td className="right">15000</td>
+                  <td className="muted">无门槛</td>
                 </tr>
                 <tr>
                   <td><b>邀请赛</b></td>
                   <td className="right">0.8×</td>
-                  <td className="muted">全国邀请赛</td>
+                  <td className="right">10000</td>
+                  <td className="muted">赛前 E &lt; 2000</td>
                 </tr>
                 <tr>
                   <td><b>省赛</b></td>
                   <td className="right">0.7×</td>
-                  <td className="muted">各省省赛，以及女生专场 / 高职专场</td>
+                  <td className="right">0</td>
+                  <td className="muted">赛前 E &lt; 1800</td>
                 </tr>
               </tbody>
             </table>
           </div>
-        </div>
-      </section>
-
-      {/* 资格门槛 */}
-      <section className="wrap" style={{ paddingTop: 56, paddingBottom: 56 }}>
-        <div className="section-label">
-          <span className="eyebrow">资格门槛</span>
-          <RuleDraw className="section-label__rule" />
-        </div>
-        <p className="rules-lead">
-          当选手内部水平 E 达到一定高度后，低级别比赛不再纳入计分（既不加分亦不扣分），
-          参赛记录和公开场次仍保留，这一场不会增加计分场次。
-        </p>
-        <div className="board-card" style={{ marginTop: 22 }}>
-          <table className="tbl">
-            <colgroup>
-              <col />
-              <col />
-            </colgroup>
-            <thead>
-              <tr>
-                <th>比赛级别</th>
-                <th>计分条件（按赛前 E 判定）</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><b>省赛</b></td>
-                <td className="muted">E &lt; <span className="tnum">1800</span> 时计分</td>
-              </tr>
-              <tr>
-                <td><b>邀请赛</b></td>
-                <td className="muted">E &lt; <span className="tnum">2000</span> 时计分</td>
-              </tr>
-              <tr>
-                <td><b>区域赛 · 决赛</b></td>
-                <td className="muted">无限制，始终计分</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p className="rules-lead" style={{ marginTop: 18 }}>
-          此外，个别比赛若存在<strong>作弊、假题</strong>等问题，会被整场标记为 <b>unrated</b>：
-          榜单与成绩照常展示，但<strong>不参与任何计分</strong>（全场所有人均无积分变动）。
-          比赛页顶部会给出说明。
-        </p>
-      </section>
-
-      {/* 两个榜 */}
-      <section className="band--2">
-        <div className="wrap" style={{ paddingTop: 56, paddingBottom: 56 }}>
-          <div className="section-label">
-            <span className="eyebrow">两种榜单口径</span>
-            <RuleDraw className="section-label__rule" />
-          </div>
-          <div className="rules-grid">
-            <div className="spec-card">
-              <h4 className="spec-card__h">正式参赛</h4>
-              <p className="spec-card__p">
-                <strong>默认口径</strong>。仅统计正式参赛成绩，打星（非正式排名）场次不予计入。
-                选手页该口径下，打星场次不计分、不列出，名次按正式队伍重新计。
-              </p>
-            </div>
-            <div className="spec-card">
-              <h4 className="spec-card__h">全部参赛</h4>
-              <p className="spec-card__p">
-                纳入打星场次，反映选手实际参加的全部比赛。
-                两种口径独立计算、各成一榜，可随时切换对照。
-              </p>
-            </div>
-          </div>
+          <p className="rules-lead">
+            网络预选赛按区域赛更新 E，女生专场和高职专场按省赛处理。
+            门槛只限制 E 的更新。即使赛前 E 达到门槛，模型仍会记录该场表现，因此个人分 R 可能变化。
+            整场标记为 <b>unrated</b> 时只记录出场，不更新 E 或表现历史。
+          </p>
         </div>
       </section>
 
@@ -249,106 +200,111 @@ export default function RulesPage() {
             <RuleDraw className="section-label__rule" />
           </div>
           <p className="rules-lead">
-            除选手榜外另设<strong>学校榜</strong>，与选手榜相互独立。把每所学校当作一名“选手”，
-            用<strong>贝叶斯零和</strong>逐场累积评分 —— 一所学校的强弱看的是它<strong>每一场</strong>相对其他学校的发挥，
-            而非靠某位明星选手把分拉高。各校从 <span className="tnum">1500</span> 起步，全场均值恒定。
+            每场从有队员名单且有提交的正式队中，选出<strong>各校名次最好的一队</strong>。
+            符合条件的学校不足两所或比赛作废时，整场不计分。
           </p>
 
-          <p className="formula-cap">① 校排（每场每校取最强一队）</p>
+          <p className="formula-cap">① 校排与单场表现分</p>
+          <p className="rules-lead">
+            <strong>校排</strong>按各校最佳队的名次在学校间重排，并列时按 1、2、2、4 排名。
+            <strong>单场表现分</strong>看最佳队在全场有提交的正式队中的名次，与选手 v2 共用同一表现尺度。
+          </p>
           <div className="formula-stack">
             <div className="frow">
-              <span className="frow__label">学校名次</span>
-              <div className="frow__eq serif">
-                每校只取其<strong>最强一支正式队伍</strong>的名次，再在参赛学校间重排（并列同名次）
-              </div>
+              <span className="frow__label">队排换算</span>
+              <div className="frow__eq serif">z = Φ<sup>−1</sup>(1 − (a + b / 2) / N)</div>
+            </div>
+            <div className="frow">
+              <span className="frow__label">按档位调整</span>
+              <div className="frow__eq serif">s = 中心 + 尺度 × z</div>
+            </div>
+            <div className="frow">
+              <span className="frow__label">单场表现分</span>
+              <div className="frow__eq serif">表现分 = 1500 + 300 × s</div>
             </div>
           </div>
-
-          <p className="formula-cap">② 反推表现分（校排 → P）</p>
-          <div className="formula-stack">
-            <div className="frow">
-              <span className="frow__label">学校表现分</span>
-              <div className="frow__eq serif">
-                以参赛各校当前评分为对手场，按与选手榜相同的名次反推公式求 P（强而深的学校场中夺冠更值钱）
-              </div>
-            </div>
-            <div className="frow">
-              <span className="frow__label">表现分封顶</span>
-              <div className="frow__eq serif">
-                P ≤ 全场<strong>次强学校</strong>评分 + 200，且按名次单调不增（赢弱场刷不出虚高，强弱悬殊的省赛冠亚军不被拉开过大）
-              </div>
-            </div>
-          </div>
-
-          <p className="formula-cap">③ 贝叶斯零和更新（每所学校）</p>
-          <div className="formula-stack">
-            <div className="frow">
-              <span className="frow__label">学习率</span>
-              <div className="frow__eq serif">α = 1 / ( κ + n )， κ = 4，n 为该校累计场次（含本场）</div>
-            </div>
-            <div className="frow">
-              <span className="frow__label">单场调整</span>
-              <div className="frow__eq serif">调整 = w × α × ( P − S )</div>
-            </div>
-            <div className="frow">
-              <span className="frow__label">零和微调</span>
-              <div className="frow__eq serif">
-                微调 = − 全场调整均值 ⇒ Σ( 调整 + 微调 ) = 0（只再分配，不通胀）
-              </div>
-            </div>
-            <div className="frow">
-              <span className="frow__label">更新</span>
-              <div className="frow__eq serif">S ← S + 调整 + 微调</div>
-            </div>
-          </div>
-
           <div className="legend-grid">
-            <div><b>S</b>学校当前评分，初始 1500；超出表现则升、不及则降</div>
-            <div><b>α</b>学习率随场次递减：老牌学校（n 大）单场几乎不动，新学校适应快</div>
-            <div><b>κ</b>先验强度 = 4，越大越稳、越向 1500 收敛</div>
-            <div><b>n</b>该校累计正式参赛场次（含本场）</div>
-            <div><b>w</b>比赛权重（与选手榜不同，见下表）</div>
-            <div><b>口径</b>仅正式参赛队伍计入；不足两所学校的场次跳过</div>
+            <div><b>N</b>全场有提交的正式队总数，同校多队分别计入</div>
+            <div><b>a</b>排在该队之前的队伍数</div>
+            <div><b>b</b>与该队并列的队伍数（含本队），按并列区间中点计算</div>
+            <div><b>Φ<sup>−1</sup></b>标准正态分布的分位数函数</div>
           </div>
-
           <div className="board-card" style={{ marginTop: 22 }}>
             <table className="tbl">
-              <colgroup>
-                <col />
-                <col style={{ width: '130px' }} />
-                <col />
-              </colgroup>
               <thead>
                 <tr>
-                  <th>级别</th>
-                  <th className="right">学校权重 w</th>
-                  <th>说明</th>
+                  <th>档位</th>
+                  <th className="right">中心</th>
+                  <th className="right">尺度</th>
+                  <th className="right">档位权重</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <td><b>决赛</b></td>
-                  <td className="right score-strong">1.5×</td>
-                  <td className="muted">含金量最高，拉开学校身位最快</td>
+                  <td><b>网络预选赛</b></td>
+                  <td className="right">0</td>
+                  <td className="right">1</td>
+                  <td className="right">1</td>
                 </tr>
                 <tr>
                   <td><b>区域赛</b></td>
-                  <td className="right score-strong">1.0×</td>
-                  <td className="muted">基准权重</td>
+                  <td className="right">0.8</td>
+                  <td className="right">0.85</td>
+                  <td className="right">1.3</td>
+                </tr>
+                <tr>
+                  <td><b>决赛</b></td>
+                  <td className="right">1.6</td>
+                  <td className="right">0.75</td>
+                  <td className="right">1.5</td>
                 </tr>
                 <tr>
                   <td><b>邀请赛</b></td>
-                  <td className="right">0.8×</td>
-                  <td className="muted">略低</td>
+                  <td className="right">0.25</td>
+                  <td className="right">0.85</td>
+                  <td className="right">0.7</td>
                 </tr>
                 <tr>
                   <td><b>省赛</b></td>
-                  <td className="right">0.5×</td>
-                  <td className="muted">场子弱、含金量低，对评分牵引最小</td>
+                  <td className="right">−0.1</td>
+                  <td className="right">0.85</td>
+                  <td className="right">0.6</td>
                 </tr>
               </tbody>
             </table>
           </div>
+          <p className="rules-lead">
+            区域赛中比赛 ID 含 <code>preliminary</code> 的场次按网络预选赛计算。
+            表中权重用于汇总历场表现，与更新基础期望 E 的权重分开计算。
+          </p>
+
+          <p className="formula-cap">② 按赛季汇总学校评分</p>
+          <p className="rules-lead">
+            每个赛季从北京时间 8 月 1 日起至次年 7 月 31 日止。以<strong>该校最近一场计分比赛所在赛季</strong>为基准，
+            k 表示每场比赛与基准赛季相差的赛季数。
+          </p>
+          <div className="formula-stack">
+            <div className="frow">
+              <span className="frow__label">单场权重</span>
+              <div className="frow__eq serif">w = 档位权重 × (0.1 + 0.9 × 0.5<sup>k</sup>)</div>
+            </div>
+            <div className="frow">
+              <span className="frow__label">学校评分</span>
+              <div className="frow__eq serif">Rating = 1500 + 300 × Σ(w × s) / (0.35 + Σw)</div>
+            </div>
+          </div>
+          <p className="rules-lead">
+            同赛季的比赛保留原档位权重的 100%，相差一个赛季保留 55%，相差两个赛季保留 32.5%。
+            <strong>10% 的下限只适用于原档位权重</strong>，单场比赛在最终评分中的占比仍取决于总权重。
+          </p>
+          <p className="rules-lead">
+            学校初始分为 1500，先验权重为 0.35。没有新计分比赛时，即使跨赛季，评分也保持不变。
+            各校独立更新，分数变化之和不要求为零。
+          </p>
+          <p className="rules-lead">
+            学校榜只用历史赛果，不使用学校当前名单或选手积分。选手模型的<strong>学校先验</strong>汇总同校各队的历史表现，
+            时间权重每 500 天减半，与公开学校榜独立计算，互不依赖。
+          </p>
         </div>
       </section>
 
@@ -357,7 +313,7 @@ export default function RulesPage() {
         <div className="rules-end">
           <p>
             数据来源于 <b>algoux / srk-collection</b> 的公开成绩，按时间顺序逐场回放生成。
-            如对某场积分变动有疑问，可在选手页查阅逐场明细。
+            可在选手页或学校页查阅逐场积分变化。
           </p>
           <Link to="/" className="btn">
             查看榜单

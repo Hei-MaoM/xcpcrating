@@ -25,7 +25,7 @@ function withRank(board: SchoolRow[]): RankedSchool[] {
 }
 
 /**
- * 学校榜: the school ranking from the TrueSkill-family school rating engine.
+ * 学校榜: season-weighted school standings.
  * Ranks are full-board positions (so a name search shows a school's real
  * standing, not a re-rank); clicking a school opens the player board filtered to
  * that school. A debounced name search narrows the ~1.4k schools client-side.
@@ -70,7 +70,7 @@ export default function SchoolsPage() {
     <div className="page-enter">
       <section className="wrap phead">
         <h1 className="display">学校排行榜</h1>
-        <p className="subtle">每场取各校排名最高的正式队伍，根据比赛表现更新学校积分。</p>
+        <p className="subtle">每场取各校排名最高的正式参赛队，按赛季加权。往届成绩至少保留原始权重的 10%。</p>
       </section>
       <section className="wrap school-board" style={{ paddingBottom: 64 }}>
         <div className="toolbar">

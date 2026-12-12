@@ -4,11 +4,11 @@ These pure, numpy-vectorized functions recover each team's performance rating
 ``R*`` from a field of pre-contest team strengths and the realized standings --
 one definition of "what level a team played at this contest":
 
-1. **LSE team aggregation** (:func:`lse_aggregate`): a team behaves like its
-   strongest member in Elo win-odds space.
+1. **Normalized LSE** (:func:`lse_aggregate`): average Elo odds, then convert
+   back to the individual rating scale.
 2. **Seeds** (:func:`compute_seeds`): the classic Elo pairwise expected rank.
 3. **Performance ratings** (:func:`compute_performances`): solve
-   ``g(R) = sqrt(seed * actual_rank)`` per team via vectorized batch bisection.
+   ``g(R) = sqrt(seed * actual_rank)`` per team via a safeguarded Newton solve.
 
 No state is held here; callers persist samples however they wish.
 """
@@ -34,80 +34,70 @@ GHOST_TEAM_SIZE = 3
 CHAMPION_LOSS_BUDGET = math.log(2.0)
 
 
-def lse_aggregate(member_strengths) -> float:
-    """LSE aggregation of member strengths in Elo win-odds space.
+def lse_aggregate(member_strengths, *, normalized: bool = True) -> float:
+    """Return the rating of the mean Elo odds, or their sum for legacy replays.
 
-    ``r_team = 400 * log10( sum_k 10 ** (s_k / 400) )``, evaluated stably by
-    factoring out the maximum first. Guaranteed bounds:
-
-        max(s_k) <= r_team <= max(s_k) + 400 * log10(len(s_k))
-
-    An empty input is treated as a ghost team of ``GHOST_TEAM_SIZE`` priors, so
-    a roster-less team reports the fixed prior aggregate (~1690.85).
+    The normalized result is between the weakest and strongest member ratings.
+    Callers with a custom prior (e.g. the player ladder) supply their own ghosts.
     """
     if len(member_strengths) == 0:
         member_strengths = [INITIAL_RATING] * GHOST_TEAM_SIZE
-    arr = np.asarray(member_strengths, dtype=float)
-    peak = float(arr.max())
-    # Subtract the peak so the largest exponent is 10**0 == 1 (stable sum).
-    odds_sum = float(np.sum(np.power(10.0, (arr - peak) / ELO_SCALE)))
-    return ELO_SCALE * math.log10(odds_sum) + peak
+    peak = float(max(member_strengths))
+    odds = math.fsum(10.0 ** ((float(s) - peak) / ELO_SCALE) for s in member_strengths)
+    if normalized:
+        odds /= len(member_strengths)
+    return peak + ELO_SCALE * math.log10(odds)
 
 
-def _win_prob_matrix(ratings: np.ndarray) -> np.ndarray:
-    """Pairwise P(i beats j) under the Elo logistic curve, as an NxN matrix.
+def _rank_curve(values, inverse_odds, counts, *, derivative=False):
+    """Evaluate the Elo curve with one exponent per row, in bounded batches."""
+    ranks = np.empty(len(values))
+    if derivative:
+        slopes = np.empty(len(values))
+    for start in range(0, len(values), 256):
+        sl = slice(start, start + 256)
+        odds = np.power(10., values[sl] / ELO_SCALE)
+        prob = 1. / (1. + odds[:, None] * inverse_odds)
+        ranks[sl] = .5 + (prob * counts).sum(axis=1)
+        if derivative:
+            slopes[sl] = -(math.log(10.) / ELO_SCALE) * (prob * (1. - prob) * counts).sum(axis=1)
+    return (ranks, slopes) if derivative else ranks
 
-    Entry ``[i, j]`` is ``1 / (1 + 10**((r_j - r_i) / 400))``. The diagonal is
-    0.5 and is excluded by callers when summing over ``j != i``.
-    """
-    diff = ratings[None, :] - ratings[:, None]  # diff[i, j] = r_j - r_i
-    return 1.0 / (1.0 + np.power(10.0, diff / ELO_SCALE))
+
+def _opponents(ratings):
+    field, counts = np.unique(ratings, return_counts=True)
+    return np.power(10., -field / ELO_SCALE), counts.astype(float)
 
 
 def compute_seeds(team_ratings) -> np.ndarray:
-    """Expected rank for each team: ``seed_i = 1 + sum_{j!=i} P(j beats i)``.
-
-    ``P(j beats i) = 1 - P(i beats j)``; summing the loss column and removing
-    the self term (0.5) gives the seed. Two equally-rated teams each seed 1.5.
-    """
+    """Expected ranks under the Elo logistic curve, including the 0.5 correction."""
     ratings = np.asarray(team_ratings, dtype=float)
-    win = _win_prob_matrix(ratings)  # win[i, j] = P(i beats j)
-    loss = 1.0 - win  # loss[i, j] = P(j beats i)
-    # sum over j of loss[i, j] includes the diagonal (0.5); subtract it.
-    return 1.0 + (loss.sum(axis=1) - 0.5)
-
-
-def _expected_ranks_at(perf: np.ndarray, ratings: np.ndarray) -> np.ndarray:
-    """Vectorized ``g(R_i) = 1 + sum_{j!=i} 1/(1+10**((R_i - r_j)/400))``.
-
-    ``perf`` holds one candidate performance rating per team; ``ratings`` holds
-    the fixed pre-contest team ratings of the whole field. The double broadcast
-    builds an NxN matrix of probabilities that team ``i`` (at ``perf[i]``) loses
-    to opponent ``j`` (at ``ratings[j]``). The ``j == i`` term contributes
-    exactly 0.5 and is subtracted off rather than masked.
-    """
-    diff = perf[:, None] - ratings[None, :]  # diff[i, j] = perf_i - r_j
-    prob = 1.0 / (1.0 + np.power(10.0, diff / ELO_SCALE))
-    return 1.0 + (prob.sum(axis=1) - 0.5)
+    return _rank_curve(ratings, *_opponents(ratings))
 
 
 def _solve_performances(targets: np.ndarray, ratings: np.ndarray) -> np.ndarray:
-    """Solve ``g(R_i) = targets_i`` for every team via batch bisection.
-
-    ``g`` is strictly decreasing in ``R``, so a standard bisection on the fixed
-    bracket ``[PERF_LOW, PERF_HIGH]`` converges for all teams simultaneously.
-    """
-    n = len(ratings)
-    low = np.full(n, PERF_LOW, dtype=float)
-    high = np.full(n, PERF_HIGH, dtype=float)
+    """Bracket on a shared grid, refine with Newton, bisect on unsafe steps."""
+    opponents = _opponents(ratings)
+    grid = np.linspace(PERF_LOW, PERF_HIGH, 257)
+    ranks = _rank_curve(grid, *opponents)
+    right = np.searchsorted(-ranks, -targets).clip(1, len(grid) - 1)
+    lo, hi = grid[right - 1], grid[right]
+    result = np.interp(-targets, -ranks, grid)
+    active = np.flatnonzero((targets < ranks[0]) & (targets > ranks[-1]))
     for _ in range(BISECTION_ITERS):
-        mid = 0.5 * (low + high)
-        g_mid = _expected_ranks_at(mid, ratings)
-        # g decreasing: if g(mid) > target, R is too small -> raise the floor.
-        too_strong = g_mid > targets
-        low = np.where(too_strong, mid, low)
-        high = np.where(too_strong, high, mid)
-    return 0.5 * (low + high)
+        if not len(active):
+            break
+        x = result[active]
+        value, slope = _rank_curve(x, *opponents, derivative=True)
+        diff = value - targets[active]
+        step = diff / np.minimum(slope, -1e-30)
+        lo[active] = np.where(diff > 0, x, lo[active])
+        hi[active] = np.where(diff > 0, hi[active], x)
+        candidate = x - step
+        bounded = (candidate >= lo[active]) & (candidate <= hi[active])
+        result[active] = np.where(bounded, candidate, .5 * (lo[active] + hi[active]))
+        active = active[np.abs(step) > 1e-10]
+    return result
 
 
 def champion_performance(team_ratings, champion_index: int,

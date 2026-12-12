@@ -3,9 +3,7 @@
 The rating engine remains the single source of player strength.  This module
 only takes a cutoff-time rating snapshot, matches roster members by the normal
 ``name@organization`` identity key, aggregates each team with the same LSE rule
-used by the engine, and ranks the resulting field.  An unseen member receives
-the normal 1400 newcomer prior, so predictions stay total even for a partially
-matched roster.
+used by the engine, and ranks the resulting field.  Only members with known scores enter the mean.
 """
 
 from __future__ import annotations
@@ -15,25 +13,16 @@ import os
 from collections.abc import Callable
 from datetime import datetime
 
-from .engines.incremental import INITIAL_EXPECT, IncrementalEngine
+from .engines.blend import BlendRatingEngine, day_start, team_rating
 from .identity import player_key
-from .perf import lse_aggregate
 
 
 MEDAL_COLORS = ("gold", "silver", "bronze")
 MEDAL_TIERS = ("final", "regional", "invitational", "provincial")
 
 
-def _round(value: float) -> float:
-    return round(float(value), 2)
-
-
-def rating_snapshot(engine) -> dict[str, float]:
-    """Return ``player key -> current E`` from a finished replay engine."""
-    return {
-        key: float(state["expect"])
-        for key, state in engine._players.items()  # noqa: SLF001 - export snapshot
-    }
+def _round(value):
+    return round(float(value), 2) if value is not None else None
 
 
 def load_prediction_specs(spec_dir: str) -> list[dict]:
@@ -98,6 +87,7 @@ def _validate_spec(spec: dict, path: str = "<prediction>") -> None:
 
 def _assign_ranks(rows: list[dict], strength_key: str, rank_key: str) -> None:
     """Assign stable 1224 ranks in place, strongest first."""
+    rows = [row for row in rows if row[strength_key] is not None]
     rows.sort(key=lambda row: (-row[strength_key], row["number"]))
     previous = None
     current_rank = 0
@@ -138,7 +128,7 @@ def _assign_medal_ranks(rows: list[dict]) -> None:
             for tier in MEDAL_TIERS
             for color in MEDAL_COLORS
         )
-        + (-row["officialStrength"], row["number"])
+        + (-row["officialStrength"] if row["officialStrength"] is not None else float("inf"), row["number"])
     )
     for position, row in enumerate(rows, start=1):
         row["medalRank"] = position
@@ -186,8 +176,8 @@ def build_prediction(
             key = player_key(name, source["org"])
             matched = key in all_ratings
             matched_official = key in official_ratings
-            all_rating = all_ratings.get(key, INITIAL_EXPECT)
-            official_rating = official_ratings.get(key, INITIAL_EXPECT)
+            all_rating = all_ratings.get(key)
+            official_rating = official_ratings.get(key)
             member_docs.append(
                 {
                     "key": key,
@@ -215,8 +205,8 @@ def build_prediction(
                 official_members += 1
                 matched_official_members += int(matched_official)
 
-        all_strength = lse_aggregate(all_strengths)
-        official_strength = lse_aggregate(official_strengths)
+        all_strength = team_rating(all_strengths)
+        official_strength = team_rating(official_strengths)
         teams.append(
             {
                 "number": source["number"],
@@ -249,6 +239,8 @@ def build_prediction(
     # stable by registration number because the published award has fixed slots.
     best_by_school: dict[str, dict] = {}
     for team in official_teams:
+        if team["officialStrength"] is None:
+            continue
         current = best_by_school.get(team["org"])
         if current is None or (
             team["officialStrength"], -team["number"]
@@ -285,7 +277,7 @@ def build_prediction(
 
     # Return team rows in predicted all-field order. The official rank remains
     # available for switching caliber without another download.
-    teams.sort(key=lambda row: (-row["allStrength"], row["number"]))
+    teams.sort(key=lambda row: (row["allRank"] or float("inf"), row["number"]))
     official_count = sum(team["official"] for team in teams)
     return {
         "id": spec["id"],
@@ -303,14 +295,14 @@ def build_prediction(
         "officialMembers": official_members,
         "matchedMembers": matched_members,
         "matchedOfficialMembers": matched_official_members,
-        "priorRating": INITIAL_EXPECT,
+        "priorRating": None,
         "prize": spec.get("prize", {}),
         "schools": school_rows,
         "teams": teams,
         "notes": [
             "预测只使用评分截点前已经收录的历史积分，不使用未来赛果。",
             "队伍强度与评分引擎一致，按队员积分在 Elo 胜率空间做 LSE 聚合。",
-            "未匹配到历史记录的选手按新人先验 1400 分处理。",
+            "只对已匹配选手做归一化 LSE400 聚合，全队未匹配时不预测名次。",
             "奖牌排序依次比较决赛、区域赛、邀请赛、省赛；每级内按金、银、铜比较，完全相同时按积分排序。",
         ],
     }
@@ -321,56 +313,54 @@ def _prediction_cutoff(spec: dict) -> str:
     return spec.get("ratingCutoff") or spec["startAt"]
 
 
+class PredictionSnapshots:
+    """Capture only declared rosters as the two site replays pass each cutoff."""
+
+    def __init__(self, spec_dir):
+        self.events = sorted(
+            [(_parse_spec_datetime(_prediction_cutoff(s), 'rating cutoff', '<prediction>'), s)
+             for s in load_prediction_specs(spec_dir)], key=lambda item: item[0],
+        )
+        self.snapshots = {False: [], True: []}
+
+    def capture(self, engine, day):
+        saved = self.snapshots[engine.official_only]
+        while len(saved) < len(self.events):
+            cutoff, spec = self.events[len(saved)]
+            if day is not None and day_start(cutoff) > day:
+                break
+            keys = {player_key(name, t['org']) for t in spec['teams'] for name in t['members']}
+            saved.append({key: r for key in keys if (r := engine.rating(key, cutoff)) is not None})
+
+    def documents(self, contests, medals=None, medal_history_provider=None):
+        documents = []
+        for i, (cutoff, spec) in enumerate(self.events):
+            included = frozenset(c.id for c in contests if c.start_at < day_start(cutoff))
+            history = medal_history_provider(included) if medal_history_provider else medals
+            doc = build_prediction(spec, self.snapshots[False][i], self.snapshots[True][i], history)
+            doc['ratingCutoff'] = _prediction_cutoff(spec)
+            doc['ratedContestCount'] = len(included)
+            documents.append(doc)
+        return documents
+
+
 def build_predictions(
     spec_dir: str,
     contests,
     medals: dict | None = None,
     medal_history_provider: Callable[[frozenset[str]], dict] | None = None,
 ) -> list[dict]:
-    """Build predictions from rating snapshots strictly before each cutoff.
-
-    Specifications are processed chronologically while a pair of engines advances
-    once through the historical corpus. A spec with an unknown schedule may leave
-    ``startAt`` null and supply an internal ``ratingCutoff`` instead. This keeps
-    regeneration safe after the predicted event has happened: later contests can
-    never leak into its forecast.
-    """
-    specs = sorted(
-        load_prediction_specs(spec_dir),
-        key=lambda spec: _parse_spec_datetime(
-            _prediction_cutoff(spec), "rating cutoff", "<prediction>"
-        ),
-    )
-    engine = IncrementalEngine()
-    official_engine = IncrementalEngine(official_only=True)
-    contest_index = 0
-    documents = []
-    for spec in specs:
-        cutoff_value = _prediction_cutoff(spec)
-        cutoff = _parse_spec_datetime(cutoff_value, "rating cutoff", "<prediction>")
-        while (
-            contest_index < len(contests)
-            and contests[contest_index].start_at < cutoff
-        ):
-            contest = contests[contest_index]
+    """Standalone replay for callers without the web exporter's engines."""
+    snapshots = PredictionSnapshots(spec_dir)
+    for official in (False, True):
+        engine = BlendRatingEngine(official_only=official)
+        for contest in contests:
+            snapshots.capture(engine, day_start(contest.start_at))
+            if len(snapshots.snapshots[official]) == len(snapshots.events):
+                break
             engine.process_contest(contest)
-            official_engine.process_contest(contest)
-            contest_index += 1
-        prediction_medals = medals
-        if medal_history_provider is not None:
-            prediction_medals = medal_history_provider(
-                frozenset(contest.id for contest in contests[:contest_index])
-            )
-        document = build_prediction(
-            spec,
-            rating_snapshot(engine),
-            rating_snapshot(official_engine),
-            medals=prediction_medals,
-        )
-        document["ratingCutoff"] = cutoff_value
-        document["ratedContestCount"] = contest_index
-        documents.append(document)
-    return documents
+        snapshots.capture(engine, None)
+    return snapshots.documents(contests, medals, medal_history_provider)
 
 
 def prediction_index_entry(document: dict) -> dict:

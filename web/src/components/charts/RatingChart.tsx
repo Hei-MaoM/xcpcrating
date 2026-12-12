@@ -98,7 +98,7 @@ function buildOption(
       itemWidth: 8,
       itemHeight: 8,
       textStyle: { fontSize: 12, color: COLOR.inkMuted, fontFamily: SANS },
-      data: ['表现分', ...(hasLadderLine ? ['阶梯分'] : [])],
+      data: ['表现分', ...(hasLadderLine ? ['预测分'] : [])],
     },
     tooltip: {
       trigger: 'axis',
@@ -164,7 +164,7 @@ function buildOption(
       ...(hasLadderLine
         ? [
             {
-              name: '阶梯分',
+              name: '预测分',
               type: 'line' as const,
               data: ladderLine,
               smooth: 0.35,
@@ -260,7 +260,7 @@ export function RatingChart({ history, rating }: RatingChartProps) {
       ref={ref}
       className="chart-box"
       role="img"
-      aria-label="选手表现分轨迹图：金点为每场表现分，蓝线为阶梯分演化"
+      aria-label="选手表现分轨迹图：金点为每场表现分，蓝线为预测分演化"
     />
   )
 }

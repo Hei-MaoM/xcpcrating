@@ -1,118 +1,164 @@
 name: Deploy data site to Pages
 
-# Build the static xcpc-rating data site and publish it to GitHub Pages.
-# The exporter replays the incremental-ladder backtest (the single scoring rule)
-# over the official srk-collection and emits the JSON contract the Vite/React
-# frontend consumes (both the all-participation and official-only boards).
-#
-# The same exporter computes the problem difficulty ratings (1PL IRT fitted on
-# the srk per-team statistics) and the seven-dimension player skill panels
-# (skill-leaderboards/<mode>/overall/<axis>.json), so every run recomputes both
-# from the newest upstream boards plus the audited problem manifest and catalog
-# committed under data/.
-#
-# Triggers:
-#   * push to main           - ship code/data changes
-#   * schedule (every 12 h)  - pick up new srk-collection contests automatically
-#   * workflow_dispatch      - manual refresh
-# The runtime is dominated by the replay (~20 min), so the job reuses a previous
-# export whenever the upstream revision and the code/inputs are unchanged, and a
-# scheduled run with nothing new skips the rebuild entirely.
-
+# The deployment identifies the site commit and official SRK revision. The
+# exported JSON can be reused independently across frontend-only commits.
 on:
   push:
     branches: [main]
-    # A docs-only edit cannot change any exported byte: skip the full replay
-    # instead of publishing an identical bundle.  Scheduled runs ignore this.
     paths-ignore:
       - '**.md'
       - 'docs/**'
       - 'work/**'
       - 'tmp/**'
       - '.gitignore'
-  # Twice a day at 00:23 / 12:23 UTC (08:23 / 20:23 Beijing).  GitHub runs cron
-  # in UTC, delays runs under load, and only fires schedules for the default
-  # branch; a repository idle for 60 days has its schedule disabled.
+  # 00:23 / 12:23 UTC (08:23 / 20:23 Beijing).
   schedule:
     - cron: '23 */12 * * *'
   workflow_dispatch:
 
-# Allow only one concurrent deployment; let an in-progress run finish.
+# Serialize the deployment check with publication, including manual runs.
 concurrency:
   group: pages
   cancel-in-progress: false
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
 jobs:
-  build:
+  check:
     runs-on: ubuntu-latest
-    # The default is 6 hours; a stuck upstream fetch or replay must fail fast.
-    timeout-minutes: 60
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      deployments: read
     outputs:
-      deploy: ${{ steps.decision.outputs.deploy }}
+      srk_sha: ${{ steps.srk-revision.outputs.sha }}
+      unchanged: ${{ steps.deployed.outputs.unchanged }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          # The srk data comes from a bare mirror below, never from the
-          # submodule, so a shallow checkout is enough.
-          fetch-depth: 1
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: requirements.txt
-
-      - name: Verify upstream-only data source
-        run: python scripts/verify_upstream_only.py
-
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Verify the audited problem manifest is present
-        # export_web --problem-types defaults to this file and aborts without
-        # it; fail with a readable message instead of a bare traceback.
-        run: |
-          test -f data/problem-types/2023-present-all-qoj-v2.json \
-            || { echo "::error::data/problem-types/2023-present-all-qoj-v2.json is missing; the problem ratings and seven-dimension panels cannot be built."; exit 1; }
-          test -f data/problem-catalog.json \
-            || echo "::warning::data/problem-catalog.json is missing; audited titles/links degrade to raw srk fallbacks."
-
       - name: Resolve the official srk-collection revision
         id: srk-revision
         shell: bash
         run: |
           set -euo pipefail
           srk_sha="$(
-            git ls-remote https://github.com/algoux/srk-collection.git \
+            git ls-remote --exit-code https://github.com/algoux/srk-collection.git \
               refs/heads/master | cut -f1
           )"
-          test -n "$srk_sha"
+          [[ "$srk_sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$srk_sha" >> "$GITHUB_OUTPUT"
 
+      # Never filter by SHA or search past a failed deployment. After A -> B -> A
+      # the old success for A says nothing about what is currently on Pages.
+      - name: Check the latest Pages deployment before checkout
+        if: github.event_name == 'schedule'
+        id: deployed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SRK_SHA: ${{ steps.srk-revision.outputs.sha }}
+          DEPLOYMENT_QUERY: |
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                deployments(environments: ["github-pages"], first: 1,
+                            orderBy: {field: CREATED_AT, direction: DESC}) {
+                  nodes { commitOid state latestStatus { state environmentUrl } }
+                }
+              }
+            }
+        run: |
+          set -euo pipefail
+          if gh api graphql -f query="$DEPLOYMENT_QUERY" \
+              -f owner="$GITHUB_REPOSITORY_OWNER" -f name="${GITHUB_REPOSITORY#*/}" |
+            jq -e '
+              .errors == null and (.data.repository.deployments.nodes[0] |
+                .state == "ACTIVE" and .latestStatus.state == "SUCCESS" and
+                .commitOid == env.GITHUB_SHA and
+                (.latestStatus.environmentUrl // "" | endswith("?srk=" + env.SRK_SHA)))
+            ' > /dev/null; then
+            echo 'unchanged=true' >> "$GITHUB_OUTPUT"
+            echo 'Pages already serves this commit and upstream revision.'
+          else
+            echo 'No confirmed current deployment for these revisions. Building.'
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.unchanged != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository without the generated data
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          # Keep everything else, including any forbidden local SRK overlays
+          # that the upstream-only check needs to see.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/web/public/data/
+
+      - name: Verify upstream-only data source
+        # Standard library only, including on bundle hits.
+        run: python3 scripts/verify_upstream_only.py
+
+      - name: Verify the audited problem manifest is present
+        run: |
+          test -f data/problem-types/2023-present-all-qoj-v2.json \
+            || { echo "::error::data/problem-types/2023-present-all-qoj-v2.json is missing; the problem ratings and seven-dimension panels cannot be built."; exit 1; }
+          test -f data/problem-catalog.json \
+            || echo "::warning::data/problem-catalog.json is missing; audited titles/links degrade to raw srk fallbacks."
+
+      - name: Fingerprint the export inputs
+        id: inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Hash paths and blob IDs, including src/**/*.py, src/**/*.json,
+          # data/** and predictions/**. Renaming an input also changes the key.
+          digest="$(git ls-tree -r -z HEAD -- src data predictions requirements.txt pyproject.toml | sha256sum)"
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+          # Also handle a full checkout fallback without mixing in tracked data.
+          rm -rf web/public/data
+
+      - name: Restore the exported bundle
+        id: bundle
+        uses: actions/cache/restore@v6
+        with:
+          path: web/public/data
+          key: exported-v2-${{ runner.os }}-${{ needs.check.outputs.srk_sha }}-${{ steps.inputs.outputs.digest }}
+
+      - name: Set up Python
+        if: steps.bundle.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install Python dependencies
+        if: steps.bundle.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
       - name: Restore the srk-collection Git object cache
+        if: steps.bundle.outputs.cache-hit != 'true'
         id: srk-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/srk-collection.git
-          key: srk-collection-git-${{ runner.os }}-${{ steps.srk-revision.outputs.sha }}
+          key: srk-collection-git-${{ runner.os }}-${{ needs.check.outputs.srk_sha }}
           restore-keys: |
             srk-collection-git-${{ runner.os }}-
 
       - name: Incrementally update the official srk-collection
+        if: steps.bundle.outputs.cache-hit != 'true'
         shell: bash
         env:
           SRK_GIT_DIR: ${{ runner.temp }}/srk-collection.git
           SRK_WORKTREE: ${{ runner.temp }}/srk-collection
-          SRK_SHA: ${{ steps.srk-revision.outputs.sha }}
+          SRK_SHA: ${{ needs.check.outputs.srk_sha }}
         run: |
           set -euo pipefail
 
@@ -135,111 +181,93 @@ jobs:
           test -d "$SRK_WORKTREE/official"
 
       - name: Save the srk-collection Git object cache
-        if: steps.srk-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        if: >-
+          steps.bundle.outputs.cache-hit != 'true' &&
+          steps.srk-cache.outputs.cache-hit != 'true' &&
+          steps.srk-cache.outputs.cache-primary-key != ''
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/srk-collection.git
-          key: srk-collection-git-${{ runner.os }}-${{ steps.srk-revision.outputs.sha }}
-
-      # The exporter owns this directory completely (it resets several
-      # subdirectories and rewrites the rest), so start from a clean slate:
-      # a partially stale bundle from the checkout or from an older cache key
-      # must never reach Pages.
-      - name: Clear the checked-out data directory
-        run: rm -rf web/public/data
-
-      # The replay is the expensive step.  Its result is a pure function of the
-      # upstream revision, the exporter code and the audited inputs, so it is
-      # cached on exactly those.
-      - name: Restore the exported bundle
-        id: bundle
-        uses: actions/cache/restore@v4
-        with:
-          path: web/public/data
-          key: exported-${{ runner.os }}-${{ steps.srk-revision.outputs.sha }}-${{ hashFiles('src/**/*.py', 'data/**', 'predictions/**', 'requirements.txt') }}
-
-      - name: Export the static data bundle
-        if: steps.bundle.outputs.cache-hit != 'true'
-        run: |
-          PYTHONPATH=src python -m xcpc_rating.export_web \
-            --data "${RUNNER_TEMP}/srk-collection/official" \
-            --out  web/public/data
-
-      - name: Save the exported bundle
-        if: steps.bundle.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: web/public/data
-          key: exported-${{ runner.os }}-${{ steps.srk-revision.outputs.sha }}-${{ hashFiles('src/**/*.py', 'data/**', 'predictions/**', 'requirements.txt') }}
-
-      - name: Drop the unused skill summary index
-        # 88 MB of duplicate rows: the site reads one axis board per view and
-        # never requests this aggregate, so it only slows the artifact upload
-        # and the Pages deploy.
-        run: |
-          index=web/public/data/skill-leaderboards/index.json
-          if [[ -f "$index" ]]; then
-            du -h "$index"
-            rm "$index"
-          fi
-
-      # A scheduled run whose export came from the cache has nothing new to
-      # publish, so it stops here instead of rebuilding an identical site.
-      - name: Decide whether this run must redeploy
-        id: decision
-        run: |
-          if [[ "${{ github.event_name }}" == "schedule" && "${{ steps.bundle.outputs.cache-hit }}" == "true" ]]; then
-            echo "deploy=false" >> "$GITHUB_OUTPUT"
-            echo "Upstream data and site code are unchanged; skipping the rebuild."
-          else
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
-          fi
+          key: ${{ steps.srk-cache.outputs.cache-primary-key }}
 
       - name: Set up Node
-        if: steps.decision.outputs.deploy == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          # Vite 8 requires ^20.19.0 || >=22.12.0.
           node-version: '22'
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Install frontend dependencies
-        if: steps.decision.outputs.deploy == 'true'
-        working-directory: web
-        run: npm ci
+      - name: Install frontend dependencies alongside any required export
+        shell: bash
+        env:
+          BUNDLE_HIT: ${{ steps.bundle.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          # Clean up partial restores. Only the exporter writes this directory.
+          if [[ "$BUNDLE_HIT" != true ]]; then
+            rm -rf web/public/data
+            (
+              PYTHONPATH=src python -m xcpc_rating.export_web \
+                --data "${RUNNER_TEMP}/srk-collection/official" \
+                --out  web/public/data
+            ) &
+            export_pid=$!
+          fi
+
+          # Join both processes even on error. Either failure blocks publication.
+          npm_status=0
+          (cd web && npm ci --prefer-offline --no-audit --no-fund) || npm_status=$?
+          if [[ -n "${export_pid:-}" ]]; then
+            wait "$export_pid"
+          fi
+          exit "$npm_status"
+
+      - name: Check the bundle and drop the unused skill summary index
+        run: |
+          test -s web/public/data/meta.json
+          test -s web/public/data/contests-index.json
+          test -s web/public/data/problems-index.json
+          # The frontend reads the per-axis boards. Omit the 88 MB aggregate
+          # from both the cache and the Pages artifact.
+          rm -f web/public/data/skill-leaderboards/index.json
+
+      - name: Save the exported bundle
+        if: steps.bundle.outputs.cache-hit != 'true' && steps.bundle.outputs.cache-primary-key != ''
+        uses: actions/cache/save@v6
+        with:
+          path: web/public/data
+          key: ${{ steps.bundle.outputs.cache-primary-key }}
 
       - name: Lint the frontend
-        if: steps.decision.outputs.deploy == 'true'
         working-directory: web
         run: npm run lint
 
       - name: Build the frontend
-        if: steps.decision.outputs.deploy == 'true'
         working-directory: web
         run: npm run build
 
-      - name: Configure Pages
-        if: steps.decision.outputs.deploy == 'true'
-        uses: actions/configure-pages@v5
-        with:
-          # Auto-enable Pages (Actions build type) on first run if not yet enabled.
-          enablement: true
-
       - name: Upload Pages artifact
-        if: steps.decision.outputs.deploy == 'true'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: web/dist
 
   deploy:
-    needs: build
-    if: needs.build.outputs.deploy == 'true'
+    needs: [check, build]
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      # Attach the upstream revision to this deployment's status URL. The
+      # canonical Pages URL and the published files are unchanged.
+      url: ${{ steps.deployment.outputs.page_url }}?srk=${{ needs.check.outputs.srk_sha }}
     steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v6
+        with:
+          enablement: true
+
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

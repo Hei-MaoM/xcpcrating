@@ -5,8 +5,8 @@ placeholder implementations never break importing the core layer.
 """
 
 # Registry maps engine name -> (module, class name) for lazy resolution.
-# The incremental ladder is the single scoring rule (see the README, 评分算法).
 ENGINES = {
+    "blend-v2": ("xcpc_rating.engines.blend", "BlendRatingEngine"),
     "incremental": ("xcpc_rating.engines.incremental", "IncrementalEngine"),
 }
 

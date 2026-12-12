@@ -1,4 +1,4 @@
-"""Incremental ladder rating engine (the single scoring rule).
+"""Internal incremental ladder, also available as a standalone baseline.
 
 Everyone starts at 1400; the displayed score is the internal expected
 performance ``E`` itself. Per contest the rating takes one bounded step toward
@@ -11,19 +11,15 @@ The rules (one line of the update each)
 * **Internal expectation** ``E`` starts at ``INITIAL_EXPECT`` (1400). Everything
   field-related uses ``E``: LSE team strength, seeds / performance inversion
   (shared :mod:`xcpc_rating.perf`), predicted ranks, and ``predict_scores``.
-* **Update**: ``E += K * tier_weight * (perf - E)`` -- a bounded step toward this
-  contest's performance, scaled by the tier prestige weight.
+* **Update**: ``E += k_eff * (perf - E)`` -- a bounded step toward this
+  contest's performance, scaled by the tier weight and early-career boost.
 * **CF-pure performance**: every rank's performance comes from the shared
   geometric-mean inversion (the Codeforces formula); the bounded K-step keeps a
   favourite's championship performance from running away.
-* **达预期不扣分**: a team whose actual rank <= pre-contest predicted rank has its
-  step floored at 0 -- meeting or beating expectation never deducts. Champions
-  always qualify; under-performers take the full signed step.
-* **Anti-inflation injection**: after the raw steps, the whole field is shifted
-  uniformly so the contest nets the tier's target (``TIER_NET_TARGET``). A
-  provincial nets 0 -- strictly zero-sum, so the mean stays at 1400 and merely
-  meeting expectation breaks even -- while regionals / invitationals / finals
-  inject net points, making a higher-prestige tier worth more over a season.
+* **达预期保护**: actual rank <= predicted rank floors the raw step at 0.
+  The uniform adjustment below can still make the final change negative.
+* **Anti-inflation injection**: uniformly shift the raw steps so the contest
+  nets the tier target (zero for provincials, positive for other tiers).
 * **Eligibility gates**: a provincial contest only counts for players whose
   pre-contest ``E`` is below the provincial gate, an invitational below the
   invitational gate; regionals and finals are unrestricted. A gated-out row
@@ -109,12 +105,9 @@ INITIAL_EXPECT = 1400.0
 # target (see TIER_NET_TARGET) governs how much the pool inflates regardless.
 K_BASE = 0.40
 
-# Newcomer step boost (adaptive K): a player's n-th contest uses
-#   k_eff = K_BASE * tier_weight * (1 + EARLY_BOOST * EARLY_FADE^n)
-# capped at K_MAX. Disabled (0) so step size is experience-independent: two players
-# with identical recent results converge to the same rating regardless of how many
-# earlier contests each has played.
-EARLY_BOOST = 0.0
+# n counts earlier rated contests, so the multiplier starts at 1.6 and
+# decays toward 1. Gated and void events never consume an accelerated step.
+EARLY_BOOST = 0.60
 EARLY_FADE = 0.5
 K_MAX = 0.85
 
@@ -144,15 +137,9 @@ IDLE_GRACE_DAYS = 240.0
 SECONDS_PER_30D = 30 * 24 * 3600.0
 SECONDS_PER_DAY = 24 * 3600.0
 
-# Ghost teams (no roster) stand in for three fresh expectations (~1690.85).
-GHOST_EXPECT = perf.lse_aggregate([INITIAL_EXPECT] * GHOST_TEAM_SIZE)
-
-# The amount by which a full three-person team's LSE aggregate sits above a single
-# member (~400*log10(3) ~= 190.85). Performance is inverted on the team scale but
-# the step is consumed on the individual scale; subtracting this offset re-bases
-# the step onto the individual scale, so an all-fresh field does not mint score
-# before any rank is earned.
-TEAM_SCALE_OFFSET = perf.lse_aggregate([INITIAL_EXPECT] * GHOST_TEAM_SIZE) - INITIAL_EXPECT
+# With normalized LSE, a team of rookies has exactly the individual prior.
+GHOST_EXPECT = INITIAL_EXPECT
+LEGACY_TEAM_OFFSET = perf.lse_aggregate([0.0] * GHOST_TEAM_SIZE, normalized=False)
 
 # Eligibility gates: a tier-t contest only counts for a player whose pre-contest
 # expectation is below GATE[t]. A gated-out contest changes nothing (no E step, no
@@ -248,6 +235,7 @@ class IncrementalEngine(RatingEngine):
     """Chronological incremental ladder over shared performances."""
 
     name = "incremental"
+    _performances = staticmethod(perf.compute_performances)
 
     def __init__(self, k_base: float = K_BASE,
                  early_boost: float = EARLY_BOOST,
@@ -258,10 +246,7 @@ class IncrementalEngine(RatingEngine):
                  use_final_floor: bool = False,
                  final_avg_injection: float | None = 10.0,
                  team_relative_step: bool = False,
-                 # When True the recorded / displayed performance is shifted onto
-                 # the individual scale (team performance minus the per-team-size
-                 # offset), so the shown 表现分 is directly comparable to player
-                 # ratings. The step is identical either way. Production default.
+                 # In legacy mode remove the roster-size offset from performance.
                  member_scale_perf: bool = True,
                  baseline_floor: bool = False,
                  # When True the step (加减分) is computed on the individual scale:
@@ -291,7 +276,8 @@ class IncrementalEngine(RatingEngine):
                  # Official-only board: when True a 打星 / official:false team is
                  # treated as absent -- no field slot, no rank, no score, no effect
                  # on other teams' performances.
-                 official_only: bool = False) -> None:
+                 official_only: bool = False,
+                 normalized_lse: bool = True) -> None:
         self.k_base = k_base
         self.early_boost = early_boost
         self.early_fade = early_fade
@@ -310,25 +296,15 @@ class IncrementalEngine(RatingEngine):
         # S_team instead of each member's individual E: step = k_eff * (perf -
         # S_team), the whole team sharing one residual.
         self.team_relative_step = team_relative_step
-        # When True the performance value is shifted onto the individual scale
-        # before the step (perf_value -= TEAM_SCALE_OFFSET), so the step is
-        # measured against a comparable quantity and recorded on the individual
-        # scale. A uniform shift leaves seeds and predicted ranks (hence the
-        # backtest concordance) unchanged.
+        # Legacy replay only. Normalized LSE already shares the player scale.
         self.member_scale_perf = member_scale_perf
-        # When True the step baseline is floored at the all-fresh three-person team
-        # strength: step = k_eff * (perf - max(E, INITIAL_EXPECT +
-        # TEAM_SCALE_OFFSET)). A player already above that floor keeps their
-        # individual E unchanged. Mutually exclusive with member_scale_perf /
-        # team_relative_step.
         self.baseline_floor = baseline_floor
         # When True, two changes keyed off predicted_ranks_midpoint: (a) the 达预期
         # verdict uses the midpoint rank, so an a-priori-symmetric field splits
         # ~half met / ~half not; (b) a below-expectation row gets any positive step
         # zeroed (未达预期不涨分).
         self.no_gain_below_expectation = no_gain_below_expectation
-        # 加减分按个人算: the step subtracts TEAM_SCALE_OFFSET (individual scale)
-        # while the recorded/displayed performance stays team-scale.
+        # In legacy team units, rebase the step even when the display is raw.
         self.individual_gain = individual_gain
         # 个人超常发挥兜底: keep a below-expectation gain when the performance
         # clearly beats the player's own E. Off by default.
@@ -370,6 +346,9 @@ class IncrementalEngine(RatingEngine):
         self.gap_halflife_days = gap_halflife_days
         # Official-only board: 打星 / official:false teams are treated as absent.
         self.official_only = official_only
+        self.normalized_lse = normalized_lse
+        self.team_scale_offset = 0.0 if normalized_lse else LEGACY_TEAM_OFFSET
+        self.ghost_expect = GHOST_EXPECT + self.team_scale_offset
         # key -> {"expect", "contests", "played", "last_at", "last_perf",
         #         "display_name", "org"}
         self._players: dict[str, dict] = {}
@@ -416,8 +395,9 @@ class IncrementalEngine(RatingEngine):
 
     def _team_strength(self, members, now=None) -> float:
         if not members:
-            return GHOST_EXPECT
-        return perf.lse_aggregate([self._expect(m, now) for m in members])
+            return self.ghost_expect
+        return perf.lse_aggregate([self._expect(m, now) for m in members],
+                                  normalized=self.normalized_lse)
 
     def _record_removed_teams(self, removed, now) -> None:
         """Record members of teams removed from the scoring field.
@@ -463,7 +443,7 @@ class IncrementalEngine(RatingEngine):
         return [
             self._team_strength(team.members, now)
             if self._counts(team)
-            else GHOST_EXPECT
+            else self.ghost_expect
             for team in contest.teams
         ]
 
@@ -522,7 +502,7 @@ class IncrementalEngine(RatingEngine):
             # neither floor).
             field = [max(s, FINAL_FIELD_FLOOR) for s in field]
         ranks = rerank_1224(teams)
-        performances = perf.compute_performances(field, ranks)
+        performances = self._performances(field, ranks)
 
         # Champion solve: self-excluded, strongest-member anchored, top-K. The
         # cf-pure path skips this override (every rank uses the shared
@@ -552,25 +532,17 @@ class IncrementalEngine(RatingEngine):
             else predicted_ranks(strengths)
         )
 
-        # Steps are buffered so a final-tier contest can apply the average-change
-        # injection uniformly before committing.
+        # Buffer all steps until the uniform field correction is known.
         pending: list[tuple[dict, float, float]] = []
         for team, perf_i, rank_i, predicted, strength_i in zip(
                 teams, performances, ranks, predictions, strengths):
             perf_value = float(perf_i)
-            # Team -> individual scale offset for THIS team's actual roster size
-            # (400*log10(n): 1-person 0, 2-person ~120.4, 3-person ~190.85). Must
-            # be per-team -- a fixed 3-person offset over-penalizes 1-/2-person
-            # teams (their performance gets too much subtracted, so even a winner
-            # can lose points).
-            n_members = len(team.members)
-            team_offset = perf.lse_aggregate([0.0] * n_members) if n_members else 0.0
-            if self.member_scale_perf:
-                # Re-base the team-scale performance onto the individual scale so
-                # the step is measured against a comparable quantity. Uniform
-                # shift => seeds / predicted ranks unchanged; recorded as last_perf
-                # too (individual-scale export).
-                perf_value -= team_offset
+            # Only the unnormalized historical formula has a roster-size bonus.
+            team_offset = 0.0
+            if not self.normalized_lse and team.members:
+                team_offset = perf.lse_aggregate([0.0] * len(team.members), normalized=False)
+                if self.member_scale_perf:
+                    perf_value -= team_offset
             met = rank_i <= predicted
             for member in team.members:
                 state = self._players.get(member.key)
@@ -633,7 +605,7 @@ class IncrementalEngine(RatingEngine):
                     # all-fresh three-person team strength (E + offset) rather than
                     # their lower individual E. Players already at or above the
                     # baseline keep their individual E (max picks E).
-                    baseline = max(expect, INITIAL_EXPECT + TEAM_SCALE_OFFSET)
+                    baseline = max(expect, INITIAL_EXPECT + self.team_scale_offset)
                     step = k_eff * (perf_value - baseline)
                 elif self.deduct_below_expectation:
                     # Met rows keep the individual baseline E; unmet rows switch to
@@ -658,7 +630,7 @@ class IncrementalEngine(RatingEngine):
                         gain_perf = perf_value - team_offset
                     step = k_eff * (gain_perf - expect)
                 if met and step < 0.0:
-                    # 达预期不扣分: meeting or beating expectation never deducts.
+                    # Protect the raw step before the field-wide correction.
                     step = 0.0
                 if self.no_gain_below_expectation and not met and step > 0.0:
                     # 未达预期不涨分: a below-expectation team cannot gain. perf is
@@ -671,7 +643,7 @@ class IncrementalEngine(RatingEngine):
                     # the team-scale offset (real individual over-performance, not
                     # the fresh-team minting artifact).
                     overperf_margin = (
-                        0.0 if self.member_scale_perf else TEAM_SCALE_OFFSET
+                        0.0 if self.member_scale_perf else self.team_scale_offset
                     )
                     overperformed = (
                         self.overperf_keeps_gain
@@ -687,14 +659,7 @@ class IncrementalEngine(RatingEngine):
                     step = min(expect + step, ceiling) - expect
                 pending.append((state, expect, step))
 
-        # Anti-inflation adjustment, applied to EVERY contest: shift every change
-        # uniformly so the field nets to the tier's target injection. With a target
-        # of 0 the contest is strictly zero-sum (mean conserved, nobody taxed just
-        # for showing up); a positive target makes the whole field net that many
-        # points, shared uniformly, so a high-prestige tier is worth net rating
-        # while the distribution still spreads freely (over-performers rise faster
-        # than under-performers fall). 达预期不扣分 stays meaningful since there is
-        # no flat tax eating the floored step.
+        # Apply the tier target after clipping raw steps, even for protected rows.
         n = len(pending)
         if n:
             target = self.tier_net_target[tier]

@@ -10,6 +10,8 @@ team-level problem evidence into mastery values.
 from __future__ import annotations
 
 import math
+
+import numpy as np
 from collections.abc import Iterable, Mapping
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -380,21 +382,27 @@ def _estimate_problem_2pl(
     slope_prior_sd = PROBLEM_2PL_LOG_SLOPE_PRIOR_SD
     slope_prior_precision = 1.0 / (slope_prior_sd * slope_prior_sd)
 
+    # All slope trials see the same team/outcome arrays. Vectorize the inner
+    # loop and evaluate the full Hessian only at the selected optimum.
+    teams, signed = np.asarray(prepared, dtype=float).T
+    weights = np.abs(signed)
+    solved = signed > 0
+
     def solve_difficulty(eta: float) -> tuple[float, float]:
         discrimination = math.exp(eta)
         lower, upper = 300.0, 4500.0
 
+        slope = discrimination * alpha
+
+        def probabilities(candidate):
+            with np.errstate(over="ignore"):
+                return 1.0 / (1.0 + np.exp(slope * (candidate - teams)))
+
         def gradient(candidate: float) -> tuple[float, float]:
-            slope = discrimination * alpha
-            value = (candidate - prior_mean) * prior_precision
-            information = prior_precision
-            for team, signed_weight in prepared:
-                weight = abs(signed_weight)
-                solved = 1.0 if signed_weight > 0 else 0.0
-                probability = _sigmoid(slope * (team - candidate))
-                value += weight * slope * (solved - probability)
-                information += weight * slope * slope * probability * (1.0 - probability)
-            return value, information
+            prob = probabilities(candidate)
+            value = (candidate - prior_mean) * prior_precision + slope * (weights @ (solved - prob))
+            info = prior_precision + slope * slope * (weights @ (prob * (1 - prob)))
+            return float(value), float(info)
 
         lower_gradient, _ = gradient(lower)
         upper_gradient, _ = gradient(upper)
@@ -423,15 +431,12 @@ def _estimate_problem_2pl(
                     difficulty = proposal
                     break
                 difficulty = proposal
-        objective = _problem_2pl_objective(
-            prepared,
-            (difficulty, eta),
-            prior_mean=prior_mean,
-            prior_sd=prior_sd,
-            alpha=alpha,
-            log_slope_prior_sd=slope_prior_sd,
-        )[0]
-        return difficulty, objective
+        prob = probabilities(difficulty)
+        likelihood = np.where(solved, prob, 1.0 - prob)
+        objective = (0.5 * (difficulty - prior_mean) ** 2 * prior_precision
+                     + 0.5 * eta * eta * slope_prior_precision
+                     - weights @ np.log(np.maximum(likelihood, 1e-15)))
+        return difficulty, float(objective)
 
     golden = (math.sqrt(5.0) - 1.0) / 2.0
     left, right = eta_min, eta_max
@@ -452,7 +457,7 @@ def _estimate_problem_2pl(
             d = left + golden * (right - left)
             fd = solve_difficulty(d)[1]
     eta = (left + right) / 2.0
-    difficulty, _ = solve_difficulty(eta)
+    difficulty, center_objective = solve_difficulty(eta)
     final = _problem_2pl_objective(
         prepared,
         (difficulty, eta),
@@ -469,7 +474,6 @@ def _estimate_problem_2pl(
     profile_step = 1e-3
     eta_left = max(eta_min, eta - profile_step)
     eta_right = min(eta_max, eta + profile_step)
-    center_objective = solve_difficulty(eta)[1]
     left_objective = solve_difficulty(eta_left)[1]
     right_objective = solve_difficulty(eta_right)[1]
     width = max((eta_right - eta_left) / 2.0, 1e-8)
@@ -1012,7 +1016,7 @@ def _rating_observation_offset(raw: Mapping[str, Any]) -> float | None:
                 return None
             # The logistic-normal mean is approximately sigmoid(mu / sqrt(1 +
             # pi*variance/8)).  This keeps uncertain new teams close to 50%
-            # instead of treating a default 1400/1590.85 as exact evidence.
+            # instead of treating a default 1400 as exact evidence.
             alpha = PROBLEM_RATING_ALPHA * discrimination
             variance = (alpha * (team_sd * team_sd + problem_sd * problem_sd) ** 0.5) ** 2
             attenuation = math.sqrt(1.0 + math.pi * variance / 8.0)

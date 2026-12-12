@@ -192,7 +192,7 @@ function Dossier({ player }: { player: PlayerDetail }) {
 
         <aside className="honor-card">
           <div className="honor-card__rail" />
-          <span className="eyebrow">阶梯分 · {isOfficial ? '仅正式参赛' : '全部参赛'}</span>
+          <span className="eyebrow">预测分 · {isOfficial ? '仅正式参赛' : '全部参赛'}</span>
           <div className="honor-card__num serif tnum">
             {hasBoardRating ? (
               <CountUp value={boardRating ?? 0} decimals={1} duration={1300} />
@@ -237,7 +237,7 @@ function Dossier({ player }: { player: PlayerDetail }) {
               表现分轨迹
             </span>
             <p className="chart-caption">
-              散点为每场表现分，折线为累积阶梯分。
+              散点为每场表现分，折线为各场赛后的预测分。当前分按最近收录比赛的次日零点重新计算，可能与最后一次参赛的赛后分不同。
               {isOfficial ? '（仅正式参赛）' : ''}
               <br />
               悬停任意一场查看卷宗。

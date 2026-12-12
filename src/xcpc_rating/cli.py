@@ -17,7 +17,7 @@ from .validate import replay
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_DATA = os.path.join(_REPO_ROOT, "vendor", "srk-collection", "official")
 DEFAULT_OUT = os.path.join(_REPO_ROOT, "output")
-DEFAULT_ENGINES = "incremental"
+DEFAULT_ENGINES = "blend-v2"
 PROGRESS_EVERY = 20
 
 # Sanity-check tuning: how deep into each board to inspect, and the

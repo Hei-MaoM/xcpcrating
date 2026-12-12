@@ -69,7 +69,7 @@ export function PlayerHistoryTable({ history }: PlayerHistoryTableProps) {
       key: 'rating',
       header: '赛后分',
       numeric: true,
-      title: '本场结束后的阶梯分',
+      title: '本场结束后的预测分',
       render: (h) =>
         h.rating_after === null ? (
           <span className="text-faint">—</span>

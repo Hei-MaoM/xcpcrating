@@ -4,7 +4,7 @@
  * single source of truth for these field names — this file must not drift.
  *
  * The site presents two leaderboards produced by the single scoring rule (the
- * incremental ladder): an all-participation board and an official-only board.
+ * BlendRating v2): an all-participation board and an official-only board.
  *
  * All assets live under `<base>/data/`. Vite's `import.meta.env.BASE_URL`
  * resolves the configured `base: './'` correctly for both Pages and local
@@ -36,7 +36,7 @@ export interface MetaCounts {
 
 export interface Meta {
   generatedAt: string
-  /** Provenance only ("incremental"); never shown in the UI. */
+  /** Provenance only ("blend-v2"); never shown in the UI. */
   engine: string
   counts: MetaCounts
   skillScoreScale?: 'rating' | 'percent'
@@ -808,7 +808,7 @@ export interface LeaderboardMeta {
 
 /**
  * One school's standing on the 学校榜, ordered by `rating` descending. `rating`
- * is the conservative TrueSkill-family estimate (μ − kσ) from the school rating
+ * is the season-weighted best-team estimate from the school rating
  * engine; `contests` is how many contests the school officially competed in.
  */
 export interface SchoolRow {
