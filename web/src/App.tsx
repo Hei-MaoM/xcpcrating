@@ -15,8 +15,6 @@ const ContestRankingsPage = lazy(
 const ContestTrendsPage = lazy(
   () => import('./pages/contest-trends/ContestTrendsPage'),
 )
-const PredictionsPage = lazy(() => import('./pages/predictions/PredictionsPage'))
-const PredictionPage = lazy(() => import('./pages/predictions/PredictionPage'))
 const ProblemsPage = lazy(() => import('./pages/problems/ProblemsPage'))
 const SettersPage = lazy(() => import('./pages/setters/SettersPage'))
 const SetterPage = lazy(() => import('./pages/setters/SetterPage'))
@@ -34,11 +32,14 @@ export default function App() {
   return (
     <HashRouter>
       <div className="app-shell">
-        <a className="skip-link" href="#main">
+        <a className="skip-link" href="#main" onClick={(e) => {
+          e.preventDefault()
+          document.getElementById('main')?.focus()
+        }}>
           跳到主内容
         </a>
         <TopBar />
-        <main id="main" className="app-main">
+        <main id="main" tabIndex={-1} className="app-main">
           <Suspense
             fallback={
               <div className="state" role="status">
@@ -60,8 +61,6 @@ export default function App() {
                 element={<ContestTrendsPage />}
               />
               <Route path="/contest/:slug" element={<ContestDetailPage />} />
-              <Route path="/predictions" element={<PredictionsPage />} />
-              <Route path="/prediction/:slug" element={<PredictionPage />} />
               <Route path="/problems" element={<ProblemsPage />} />
               <Route path="/setters" element={<SettersPage />} />
               <Route path="/setter/:id" element={<SetterPage />} />

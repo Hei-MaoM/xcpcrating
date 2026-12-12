@@ -1,63 +1,135 @@
-/*
- * xcpc · rating — Light Luxury / Competition Yearbook design tokens.
- * 全部浅色 · 冷调雪白 · 深牛津蓝单一强调 · 金银铜奖牌金属.
- */
-
+/* Shared light and dark surfaces, text, interactive and chart colours. */
 :root {
-  /* ---- Paper / surfaces (cool alabaster — 冷调雪白) ---- */
-  --paper:        oklch(98.7% 0.004 252);   /* page base — cool white */
-  --paper-2:      oklch(96.8% 0.006 252);   /* section band */
-  --paper-sunk:   oklch(95.2% 0.008 252);   /* hover / sunken */
-  --card:         oklch(99.5% 0.0025 252);  /* raised card, near-white cool */
+  color-scheme: light;
+  --canvas: #f5f7f8;
+  --paper: #fff;
+  --paper-2: #f7f9fa;
+  --paper-sunk: #eff2f4;
+  --card: #fff;
+  --ink: #16212c;
+  --ink-2: #43505e;
+  --ink-3: #677582;
+  --ink-4: #87939f;
+  --line: #e8ecee;
+  --line-2: #dce2e6;
+  --line-strong: #c4cdd3;
+  --oxford: #008963;
+  --oxford-deep: #00694f;
+  --oxford-2: #0a9f73;
+  --oxford-tint: #e9f8f1;
+  --oxford-line: #b4e4d4;
+  --spark: #0db47c;
+  /* ---- 奖牌金属 ---- */
+  --gold:         #D99B07;
+  --gold-deep:    #B07E05;
+  --gold-soft:    #FFFBF0;
+  --silver:       #7A93AF;
+  --silver-deep:  #5B7691;
+  --silver-soft:  #F5F8FC;
+  --bronze:       #C07038;
+  --bronze-deep:  #9A5620;
+  --bronze-soft:  #FDF6F0;
 
-  /* ---- Ink ---- */
-  --ink:          oklch(26% 0.013 258);     /* primary text — deep cool-neutral */
-  --ink-2:        oklch(43% 0.011 258);     /* secondary */
-  --ink-3:        oklch(60% 0.009 256);     /* tertiary / eyebrow */
-  --ink-4:        oklch(72% 0.007 256);     /* faintest / placeholder */
+  /* ---- 语义色（Okabe-Ito 色盲友好） ---- */
+  --up:           #059669;
+  --up-soft:      #ECFDF5;
+  --down:         #DC2626;
+  --down-soft:    #FEF2F2;
 
-  /* ---- Hairlines ---- */
-  --line:         oklch(90% 0.005 252);
-  --line-2:       oklch(85% 0.007 252);
-  --line-strong:  oklch(77% 0.009 252);
-
-  /* ---- Accent: deep Oxford blue ---- */
-  --oxford:       oklch(37% 0.072 252);
-  --oxford-deep:  oklch(30% 0.066 254);
-  --oxford-2:     oklch(46% 0.082 250);
-  --oxford-tint:  oklch(95.5% 0.022 250);  /* selected row wash */
-  --oxford-line:  oklch(88% 0.030 250);
-
-  /* ---- Medal metals ---- */
-  --gold:         oklch(70% 0.108 82);
-  --gold-deep:    oklch(58% 0.098 78);
-  --silver:       oklch(74% 0.014 250);
-  --silver-deep:  oklch(62% 0.012 252);
-  --bronze:       oklch(60% 0.085 56);
-  --bronze-deep:  oklch(50% 0.078 54);
-
-  /* ---- Semantic, colorblind-safe (Okabe-Ito derived) ---- */
-  --up:           oklch(56% 0.105 168);    /* better than expected — bluish green */
-  --up-soft:      oklch(94% 0.040 168);
-  --down:         oklch(57% 0.155 42);     /* worse — vermillion */
-  --down-soft:    oklch(94% 0.045 45);
-
-  /* ---- Radius ---- */
-  --r-xs: 2px;
-  --r-sm: 3px;
-  --r-md: 5px;
+  /* ---- 形状 ---- */
+  --r-xs:   5px;
+  --r-sm:   8px;
+  --r-md:   14px;
+  --r-lg:   12px;
   --r-pill: 999px;
 
-  /* ---- Shadows — nearly invisible float ---- */
-  --shadow-sm: 0 1px 2px oklch(40% 0.02 60 / 0.05);
-  --shadow-md: 0 12px 30px -16px oklch(35% 0.03 60 / 0.20), 0 2px 6px -2px oklch(35% 0.03 60 / 0.06);
-  --shadow-lg: 0 28px 60px -28px oklch(32% 0.03 60 / 0.30), 0 4px 12px -4px oklch(35% 0.03 60 / 0.08);
+  /* ---- 阴影 ---- */
+  --shadow-sm: 0 2px 5px rgba(19,39,52,.025);
+  --shadow-md: 0 4px 16px -4px rgba(13,16,32,.14), 0 1px 4px -1px rgba(13,16,32,.06);
+  --shadow-lg: 0 20px 48px -16px rgba(13,16,32,.22), 0 4px 12px -4px rgba(13,16,32,.08);
 
-  /* ---- Type ---- */
-  --serif: "SimSun", "Songti SC", STSong, "Noto Serif CJK SC", ui-serif, serif;
-  --sans:  "Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+  /* ---- 字体 ---- */
+  --serif: var(--sans);
+  --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --measure: 1328px;
+  --gutter: 48px;
 
-  /* ---- Editorial measure ---- */
-  --measure: 1240px;
-  --gutter: 88px;
+  /* ---- 颜色别名（向后兼容旧组件名） ---- */
+  --color-surface:          var(--card);
+  --color-surface-sunken:   var(--paper-sunk);
+  --color-ink:              var(--ink);
+  --color-ink-strong:       var(--ink);
+  --color-ink-muted:        var(--ink-3);
+  --color-ink-faint:        var(--ink-4);
+  --color-hairline:         var(--line);
+  --color-hairline-strong:  var(--line-strong);
+  --color-accent:           var(--oxford);
+  --color-accent-hover:     var(--oxford-2);
+  --color-gold:             var(--gold);
+  --color-silver:           var(--silver);
+  --color-bronze:           var(--bronze);
+
+  /* ---- 字号/行距别名 ---- */
+  --font-serif:   var(--serif);
+  --font-sans:    var(--sans);
+  --text-xs:      11px;
+  --text-sm:      12px;
+  --text-md:      14px;
+  --text-lg:      16px;
+  --text-xl:      18px;
+  --text-2xl:     22px;
+  --text-display: clamp(40px, 6vw, 72px);
+  --leading-tight:  1.1;
+  --leading-snug:   1.4;
+  --leading-normal: 1.65;
+
+  /* ---- 间距 ---- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  /* ---- 过渡 ---- */
+  --duration-fast:    150ms;
+  --ease-standard:    cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* ---- 间距/尺寸别名（向后兼容） ---- */
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-md);
+  --radius-lg: var(--r-lg);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #101619;
+  --paper: #151d21;
+  --paper-2: #1d272c;
+  --paper-sunk: #253339;
+  --card: #192226;
+  --ink: #ecf4f4;
+  --ink-2: #c4d1d5;
+  --ink-3: #a0b1b9;
+  --ink-4: #879ba3;
+  --line: #2c383d;
+  --line-2: #37474e;
+  --line-strong: #516268;
+  --oxford: #4ad8aa;
+  --oxford-deep: #92f1ce;
+  --oxford-2: #46d6a5;
+  --oxford-tint: #193b33;
+  --oxford-line: #2e6c58;
+  --spark: #34dca4;
+  --up: #45daa8;
+  --down: #ff8585;
+  --up-soft: #153c32;
+  --down-soft: #4b2c33;
+  --gold-deep: #fac967;
+  --gold-soft: #42351c;
+  --silver-deep: #c1d3ea;
+  --silver-soft: #253541;
+  --bronze-deep: #ffb181;
+  --bronze-soft: #462f25;
 }

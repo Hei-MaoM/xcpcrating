@@ -1,3 +1,4 @@
+import { Avatar } from '../../components/ui/Avatar'
 import { useEffect, useMemo, useState } from 'react'
 import { useParams, Link, useSearchParams } from 'react-router-dom'
 import {
@@ -165,8 +166,8 @@ function Dossier({ player }: { player: PlayerDetail }) {
       <section className="wrap dossier-hero">
         <div className="dossier-id">
           <span className="eyebrow eyebrow--oxford">选手档案</span>
-          <h1 className="display dossier-name">{player.name}</h1>
-          <div className="dossier-school">{player.org || '—'}</div>
+          <h1 className="display dossier-name"><Avatar player={player.key} />{player.name}</h1>
+          <div className="dossier-school">{player.org ? <Link to={`/school/${encodeURIComponent(player.org)}`}>{player.org}</Link> : '—'}</div>
           <div className="stat-row">
             <div className="stat">
               <span className="stat__k">{isOfficial ? '正式场次' : '参赛场次'}</span>

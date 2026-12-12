@@ -1,5 +1,115 @@
-/*
- * The ui/ kit styling now lives in the Light Luxury design system
- * (src/styles/global.css) since the 2026 redesign. This file is intentionally
- * empty — kept only so the existing import in main.tsx stays valid.
- */
+/* Navigation, application surfaces and responsive detail views. */
+.topbar { position: sticky; top: 0; z-index: 100; background: var(--card); border-bottom: 1px solid var(--line); }
+.topbar__inner, .brand, .nav, .nav a, .theme-button { display: flex; align-items: center; }
+.topbar__inner { height: 72px; gap: 22px; }
+.brand { width: fit-content; gap: 9px; font-size: 23px; font-weight: 800; letter-spacing: -.8px; white-space: nowrap; line-height: 1.2; }
+.brand b { font-weight: 655; color: var(--oxford); }
+.nav { align-self: stretch; margin-left: clamp(10px, 2.3vw, 36px); gap: clamp(20px, 2.35vw, 35px); }
+.nav a { height: 100%; position: relative; color: var(--ink-2); white-space: nowrap; font-size: 15px; font-weight: 500; }
+.nav a:hover, .nav .is-active { color: var(--oxford); }
+.nav .is-active { font-weight: 700; }
+.nav .is-active::after { content: ''; position: absolute; inset: auto 0 -1px; height: 3px; border-radius: 3px 3px 0 0; background: var(--oxford-2); }
+.search { position: relative; margin-left: auto; width: min(23vw, 286px); }
+.search input { height: 38px; width: 100%; padding: 0 35px 0 38px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: var(--paper-2); font: inherit; font-size: 13px; }
+.search input::placeholder { color: var(--ink-4); }
+.search kbd { position: absolute; top: 9px; right: 10px; width: 20px; height: 20px; font: 12px/18px var(--sans); background: var(--card); border: 1px solid var(--line-2); color: var(--ink-3); border-radius: 4px; text-align: center; pointer-events: none; }
+.search:focus-within kbd { display: none; }
+.search .search__menu { left: auto; width: min(390px, 92vw); }
+.search__item b { overflow-wrap: anywhere; }
+.theme-button { justify-content: center; cursor: pointer; width: 38px; height: 38px; background: transparent; color: var(--ink-2); border-radius: 9px; border: 1px solid var(--line-2); flex-shrink: 0; margin-left: -8px; }
+.theme-button:hover { color: var(--oxford); background: var(--oxford-tint); }
+.app-main { min-width: 0; outline: none; }
+.app-shell { overflow-wrap: anywhere; }
+.app-shell .phead { padding-block: 36px 25px; }
+.app-shell .phead > .eyebrow:first-child { display: none; }
+.app-shell .phead h1, .app-shell .detail-title { font-size: clamp(26px, 2.4vw, 34px); line-height: 1.35; letter-spacing: -.03em; }
+.app-shell .phead .subtle { margin: 10px 0 0; max-width: 78ch; font-size: 14px; color: var(--ink-3); }
+.eyebrow { letter-spacing: .055em; font-size: 13px; }
+.app-shell .tbl thead th { letter-spacing: .01em; font-size: 13px; text-transform: none; border-color: var(--line); background: var(--paper-2); font-weight: 500; }
+.app-shell .tbl tbody td { font-size: 14px; }
+.app-shell .row-link:hover { box-shadow: none; }
+.app-shell .rank { font-size: 15px; font-weight: 600; color: var(--ink-3); }
+.score-strong { font-weight: 700; letter-spacing: -.3px; }
+.app-shell .btn, .app-shell .chip, .app-shell .school-search, .app-shell .skill-axis-nav button { border-radius: 8px; }
+.app-shell .chip:not(.is-active) { background: var(--card); }
+.app-shell .toolbar__count { white-space: normal; }
+.school-board .board-tbl :is(th, td):first-child { text-align: center; }
+.app-shell .clist { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--shadow-sm); overflow: hidden; }
+.app-shell .crow { padding: 17px 22px; border-radius: 0; }
+.app-shell .crow:last-child { border-bottom: 0; }
+.app-shell .crow:hover { background: var(--oxford-tint); box-shadow: none; transform: none; }
+.app-shell .crow__title { font-size: 15px; font-weight: 600; }
+.app-shell .ygroup { padding-block: 12px 24px; border: none; }
+.app-shell .ygroup__year { font-size: 30px; }
+.app-shell .ygroup__marker { padding-top: 14px; }
+.app-shell .contest-subnav { margin-top: 23px; }
+.app-shell .dossier-hero { padding-block: 24px 30px; align-items: center; gap: 24px; }
+.dossier-name { display: flex; align-items: center; gap: 16px; font-size: clamp(32px,4vw,48px); line-height: 1.2; }
+.dossier-name .avatar { width: 62px; height: 62px; border-radius: 16px; }
+.dossier-id > .eyebrow { display: none; }
+.dossier-school { font-size: 16px; color: var(--oxford); }
+.dossier-id .stat-row { margin-top: 24px; gap: 20px 48px; }
+.stat__k { letter-spacing: 0; font-size: 13px; }
+.honor-card { box-shadow: var(--shadow-sm); padding: 24px; }
+.honor-card__rail { background: var(--oxford-2); }
+.honor-card__num { color: var(--oxford); font-size: 52px; }
+.app-shell .section-label .eyebrow { font-size: 18px; letter-spacing: normal; color: var(--ink); }
+.app-shell .rules .band, .app-shell .rules .band--2 { background: transparent; }
+.app-shell .rules .wrap { max-width: 1080px; }
+.app-shell .rules .display:not(h1) { font-size: 23px; }
+.app-shell .foot { background: var(--card); }
+.foot__inner { padding-block: 28px; align-items: center; }
+.foot .brand { font-size: 18px; gap: 5px; }
+.foot .brand img { width: 27px; height: 27px; }
+.foot__links { flex-wrap: wrap; }
+[data-theme=dark] .badge--ccpc { background: var(--bronze-soft); border-color: transparent; }
+@media (max-width: 1140px) {
+  :root { --gutter: 28px; }
+  .nav { margin-left: 6px; gap: 21px; }
+  .topbar__inner { gap: 15px; }
+  .brand { font-size: 20px; gap: 6px; }
+  .search { width: 225px; }
+}
+@media (max-width: 960px) {
+  :root { --gutter: 20px; }
+  .topbar__inner { height: auto; padding-top: 12px; flex-wrap: wrap; gap: 6px 18px; }
+  .nav { order: 4; width: 100%; margin: 0; height: 42px; justify-content: space-between; overflow-x: auto; scrollbar-width: none; }
+  .nav a { font-size: 14px; }
+  .search { width: min(46vw, 320px); }
+  .app-shell .phead { padding-block: 24px 20px; }
+  .app-shell .crow { gap: 12px; }
+}
+@media (max-width: 640px) {
+  :root { --gutter: 14px; }
+  .topbar__inner { gap: 4px 10px; padding-top: 9px; }
+  .brand { font-size: 17px; gap: 4px; }
+  .brand img { width: 27px; height: 28px; }
+  .theme-button { width: 33px; height: 34px; margin: 0; }
+  .search { flex: 1; min-width: 0; }
+  .search input { font-size: 12px; height: 34px; padding-inline: 30px 6px; }
+  .search > svg { left: 9px; width: 14px; }
+  .search kbd { display: none; }
+  .search .search__menu { right: -43px; width: calc(100vw - 28px); }
+  .nav { gap: 14px; height: 40px; }
+  .nav a { font-size: 13px; }
+  .app-shell .crow { padding: 14px; }
+  .app-shell .ygroup__marker { display: flex; align-items: center; gap: 10px; padding: 0 0 5px; }
+  .ygroup__count { margin: 0; }
+  .app-shell .ygroup__year { font-size: 23px; }
+  .app-shell .pager { flex-wrap: wrap; justify-content: center; gap: 12px; }
+  .pager__page { display: none; }
+  .school-board .board-tbl { min-width: 0; }
+  .school-board .board-tbl col { width: auto !important; }
+  .school-board .board-tbl :is(th,td) { padding-inline: 8px; }
+  .school-board .board-tbl :is(th,td):nth-child(2) { width: 43%; }
+  .school-board .board-tbl :is(th,td):last-child { padding-right: 14px; }
+  .app-shell .dossier-name { margin-top: 0; }
+  .app-shell .dossier-topbar { gap: 8px; padding-top: 16px; }
+  .app-shell .caliber__label { display: none; }
+  .app-shell .dossier-id .stat-row { gap: 15px 30px; }
+  .app-shell .dossier-hero { padding-block: 22px; }
+  .app-shell .honor-card { padding: 16px 20px; }
+  .app-shell .honor-card__num { font-size: 42px; }
+  .app-shell .frow { grid-template-columns: minmax(0, 1fr); }
+  .app-shell .frow__eq { font-size: 14px; }
+}

@@ -1,45 +1,46 @@
-import { NavLink, useLocation } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
 import { SearchBox } from './SearchBox'
+import { Icon } from './Icon'
 
-/** Sticky Light Luxury top bar: brand mark, nav, global search. */
+const sections = [
+  ['/', '选手榜', 'player'], ['/schools', '学校榜', 'school'],
+  ['/contests', '比赛', 'contest'], ['/setters', '出题组', 'setter'],
+  ['/problems', '题库'], ['/rules', '规则'],
+]
+
+export function Brand() {
+  return <Link to="/" className="brand" aria-label="XCPC Rating 首页">
+    <img width="36" height="36" alt="" src={`${import.meta.env.BASE_URL}xcpc.svg`} />
+    <span>XCPC <b>Rating</b></span>
+  </Link>
+}
+
 export function TopBar() {
   const { pathname } = useLocation()
-  const settersActive = pathname === '/setters' || pathname.startsWith('/setter/')
-  return (
-    <header className="topbar">
-      <div className="topbar__inner">
-        <NavLink to="/" className="brand" aria-label="xcpc rating 首页">
-          <span className="brand__mark">
-            xcpc<span className="brand__dot"> · </span>rating
-          </span>
-        </NavLink>
-
-        <nav className="nav" aria-label="主导航">
-          <NavLink to="/" end className={({ isActive }) => (isActive ? 'is-active' : '')}>
-            榜单
-          </NavLink>
-          <NavLink to="/schools" className={({ isActive }) => (isActive ? 'is-active' : '')}>
-            学校
-          </NavLink>
-          <NavLink to="/contests" className={({ isActive }) => (isActive ? 'is-active' : '')}>
-            比赛
-          </NavLink>
-          <NavLink to="/setters" className={() => (settersActive ? 'is-active' : '')}>
-            出题组
-          </NavLink>
-          <NavLink to="/predictions" className={({ isActive }) => (isActive ? 'is-active' : '')}>
-            预测
-          </NavLink>
-          <NavLink to="/problems" className={({ isActive }) => (isActive ? 'is-active' : '')}>
-            题库
-          </NavLink>
-          <NavLink to="/rules" className={({ isActive }) => (isActive ? 'is-active' : '')}>
-            规则
-          </NavLink>
-        </nav>
-
-        <SearchBox />
-      </div>
-    </header>
-  )
+  const [dark, setDark] = useState(() => document.documentElement.dataset.theme === 'dark')
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    try { localStorage.setItem('xcpc-theme', dark ? 'dark' : 'light') } catch { /* Private browsing */ }
+  }, [dark])
+  useEffect(() => {
+    window.scrollTo(0, 0)
+    document.querySelector('.nav .is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [pathname])
+  const label = dark ? '切换浅色模式' : '切换深色模式'
+  return <header className="topbar">
+    <div className="wrap topbar__inner">
+      <Brand />
+      <nav className="nav" aria-label="主导航">
+        {sections.map(([url, title, detail]) => {
+          const active = pathname === url || (url !== '/' && pathname.startsWith(`${url}/`)) || (detail && pathname.startsWith(`/${detail}/`))
+          return <Link to={url} key={url} className={active ? 'is-active' : ''} aria-current={active ? 'page' : undefined}>{title}</Link>
+        })}
+      </nav>
+      <SearchBox />
+      <button className="theme-button" type="button" title={label} aria-label={label} onClick={() => setDark(!dark)}>
+        <Icon name={dark ? 'sun' : 'moon'} size={20} />
+      </button>
+    </div>
+  </header>
 }

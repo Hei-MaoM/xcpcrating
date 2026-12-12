@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Standings } from './Standings'
 import { Caret } from '../../components/ui'
 import {
   getLeaderboardMeta,
@@ -8,7 +8,6 @@ import {
   type LeaderboardMeta,
   type LeaderboardRow,
 } from '../../lib/data'
-import { formatScoreInt } from '../../lib/format'
 import { SchoolFilter } from './SchoolFilter'
 import type { SchoolOption } from './schools'
 import { useLeaderboardParams } from './useLeaderboardParams'
@@ -39,7 +38,6 @@ interface RowsLoadState {
  * Every row already carries its global rank from the exporter.
  */
 export function RatingsBoard({ official }: RatingsBoardProps) {
-  const navigate = useNavigate()
   const { page, org, setPage, setOrg } = useLeaderboardParams()
 
   const [metaLoad, setMetaLoad] = useState<MetaLoadState | null>(null)
@@ -97,6 +95,8 @@ export function RatingsBoard({ official }: RatingsBoardProps) {
   const rowsError = rowsLoad?.key === loadKey ? (rowsLoad.error ?? null) : null
   const error = metaError ?? rowsError
   const pageRows = rows ?? []
+  const crossesPage = sourceOffset + pageRows.length > sourcePageSize
+  const sourcePages = crossesPage ? [sourcePage, sourcePage + 1] : [sourcePage]
 
   useEffect(() => {
     if (!meta || invalidSchool) return
@@ -139,14 +139,8 @@ export function RatingsBoard({ official }: RatingsBoardProps) {
           }}
           disabled={meta === null}
         />
-        <span className="toolbar__count">
-          共 <span className="tnum">{(meta?.total ?? 0).toLocaleString('en-US')}</span> 名选手
-          {org ? (
-            <>
-              {' '}· 当前 {org} <span className="tnum">{total}</span> 人
-            </>
-          ) : null}
-        </span>
+        {org ? <button className="reset-org" onClick={() => setOrg(null)}>清除筛选</button> :
+          <span className="mobile-count">{meta && `共 ${total.toLocaleString('en-US')} 人上榜`}</span>}
       </div>
 
       {error ? (
@@ -160,75 +154,9 @@ export function RatingsBoard({ official }: RatingsBoardProps) {
         </div>
       ) : (
         <>
-          <div className="board-card">
-            <div className="table-scroll">
-              <table className="tbl board-tbl">
-                <colgroup>
-                  <col style={{ width: '92px' }} />
-                  <col />
-                  <col style={{ width: '26%' }} />
-                  <col style={{ width: '150px' }} />
-                  <col style={{ width: '110px' }} />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th>名次</th>
-                    <th>选手</th>
-                    <th>学校</th>
-                    <th className="right">分数</th>
-                    <th className="right">场次</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {pageRows.map((r) => {
-                    return (
-                      <tr
-                        key={r.key}
-                        className="row-link"
-                        tabIndex={0}
-                        onClick={() => navigate(`/player/${encodeURIComponent(r.key)}`)}
-                        onKeyDown={(e) =>
-                          e.key === 'Enter' &&
-                          navigate(`/player/${encodeURIComponent(r.key)}`)
-                        }
-                      >
-                        <td>
-                          <span className="rank">{r.rank}</span>
-                        </td>
-                        <td>
-                          <span className="player-name">{r.name}</span>
-                        </td>
-                        <td>
-                          <span
-                            className="school-link"
-                            role="button"
-                            tabIndex={-1}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setOrg(r.org)
-                            }}
-                          >
-                            {r.org || '—'}
-                          </span>
-                        </td>
-                        <td className="right">
-                          <span className="score-strong">{formatScoreInt(r.rating)}</span>
-                        </td>
-                        <td className="right muted">{r.contests}</td>
-                      </tr>
-                    )
-                  })}
-                  {pageRows.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="center dim" style={{ height: 120 }}>
-                        {org ? `${org} 暂无上榜选手。` : '暂无上榜选手。'}
-                      </td>
-                    </tr>
-                  ) : null}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <Standings rows={pageRows} board={official ? 'official' : 'all'} onSchool={setOrg}
+            pages={org ? null : sourcePages}
+            empty={org ? `${org} 暂无上榜选手。` : '暂无上榜选手。'} />
 
           {total > 0 ? (
             <div className="pager">

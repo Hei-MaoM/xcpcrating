@@ -1,3 +1,4 @@
+import { Rank } from './Rank'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
@@ -158,8 +159,8 @@ export function SkillBoard() {
                 <tr>
                   <th>名次</th>
                   <th>选手 / 学校</th>
-                  <th className="right">能力 rating</th>
-                  <th className="right">同级百分位</th>
+                  <th className="right">能力分</th>
+                  <th className="right">百分位</th>
                   <th className="right">等级</th>
                 </tr>
               </thead>
@@ -167,7 +168,7 @@ export function SkillBoard() {
                 {rows.map((row) => (
                   <tr key={row.key}>
                     <td>
-                      <span className="rank">{row.rank ?? '—'}</span>
+                      {row.rank ? <Rank value={row.rank} /> : '—'}
                     </td>
                     <td>
                       <Link to={`/player/${encodeURIComponent(row.key)}`} className="player-name skill-player-name">

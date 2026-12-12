@@ -1,3 +1,4 @@
+import { Brand } from './TopBar'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 
@@ -64,11 +65,7 @@ export function Footer() {
     <footer className="foot">
       <div className="foot__inner">
         <div>
-          <div className="brand">
-            <span className="brand__mark" style={{ fontSize: 18 }}>
-              xcpc<span className="brand__dot"> · </span>rating
-            </span>
-          </div>
+          <Brand />
           <a
             className="foot__repo"
             href="https://github.com/Hei-MaoM/xcpcrating"

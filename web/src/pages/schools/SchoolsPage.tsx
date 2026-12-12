@@ -1,3 +1,4 @@
+import { Rank } from '../leaderboard/Rank'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Caret, SearchIcon } from '../../components/ui'
@@ -68,22 +69,10 @@ export default function SchoolsPage() {
   return (
     <div className="page-enter">
       <section className="wrap phead">
-        <span className="eyebrow eyebrow--oxford">院校排名</span>
-        <h1 className="display">学校榜</h1>
+        <h1 className="display">学校排行榜</h1>
+        <p className="subtle">每场取各校排名最高的正式队伍，根据比赛表现更新学校积分。</p>
       </section>
-
-      <section className="wrap" style={{ paddingBottom: 64 }}>
-        <div className="board-tabs">
-          <div className="board-tabs__set" role="tablist" aria-label="榜单类型">
-            <span className="board-tab is-active" role="tab" aria-selected="true">
-              学校
-            </span>
-          </div>
-          <span className="board-tabs__hint">
-            每场按各校最强正式队伍的名次排名；表现分经贝叶斯零和更新（全场涨跌相抵、对单场极端值稳健）。
-          </span>
-        </div>
-
+      <section className="wrap school-board" style={{ paddingBottom: 64 }}>
         <div className="toolbar">
           <div className="school-search">
             <SearchIcon size={15} />
@@ -149,7 +138,7 @@ export default function SchoolsPage() {
                           onKeyDown={(e) => e.key === 'Enter' && goto()}
                         >
                           <td>
-                            <span className="rank">{r.rank}</span>
+                            <Rank value={r.rank} />
                           </td>
                           <td>
                             <span className="player-name">{r.org || '—'}</span>

@@ -1,4 +1,4 @@
-.problems-page { min-height: 100%; background: var(--paper); }
+.problems-page { min-height: 100%; background: var(--canvas); }
 .problems-head { padding-bottom: 34px; }
 .problems-lead { max-width: 600px; line-height: 1.75; }
 .problems-calibration-note { max-width: 760px; margin-top: 8px; color: var(--ink-4); font-size: 12px; line-height: 1.65; }
@@ -19,7 +19,8 @@
 .problems-result-bar b { color: var(--ink); font-size: 14px; }
 .problems-page-no { font-variant-numeric: tabular-nums; }
 .problems-table-card { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card); box-shadow: var(--shadow-sm); }
-.problems-table { min-width: 940px; }
+.problems-table { min-width: 1120px; }
+.problems-table td:first-child { min-width: 188px; }
 .problems-sort-button { display: inline-flex; align-items: center; justify-content: inherit; gap: 6px; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: inherit; }
 .problems-sort-button:hover, .problems-sort-button:focus-visible { color: var(--oxford); }
 .problems-sort-button:focus-visible { outline: 2px solid var(--oxford-line); outline-offset: 3px; border-radius: 3px; }
@@ -65,9 +66,37 @@
   .problems-selects { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .problems-content { padding-bottom: 48px; }
   .problems-result-bar { margin-top: 22px; }
-  .problems-table { min-width: 900px; }
+
 }
 @media (max-width: 420px) {
-  .problems-selects { grid-template-columns: 1fr; }
+
   .problems-filter-footer { align-items: flex-start; flex-direction: column; gap: 6px; }
+}
+/* Keep the sort controls and group one problem's fields together on phones. */
+@media (max-width: 760px) {
+  .problems-selects label, .problems-selects select { min-width: 0; }
+  .problems-table, .problems-table :is(thead,tbody) { display: block; min-width: 0; }
+  .problems-table colgroup, .problems-table thead th:last-child { display: none; }
+  .problems-table thead tr { display: flex; flex-wrap: wrap; background: var(--paper-2); padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  .app-shell .problems-table thead th { padding: 0; border: 0; font-size: 12px; }
+  .problems-sort-button { padding: 9px 6px; gap: 3px; }
+  .problems-table tbody tr {
+    display: grid; grid-template-columns: auto 1fr auto; gap: 8px;
+    grid-template-areas: 'title title title' 'contest contest contest' 'tags tags tags' 'level score rate';
+    align-items: center; padding: 16px; border-bottom: 1px solid var(--line);
+  }
+  .problems-table tbody tr:last-child { border: none; }
+  .app-shell .problems-table tbody td { height: auto; min-height: 0; min-width: 0; padding: 0; border: none; font-size: 13px; }
+  .app-shell .problems-table tbody td:first-child { grid-area: title; font-size: 15px; }
+  .problems-table td:nth-child(2) { grid-area: contest; }
+  .problems-table td:nth-child(3) { grid-area: contest; align-self: end; justify-self: end; color: var(--ink-3); }
+  .problems-table td:nth-child(4) { grid-area: tags; }
+  .problems-table td:nth-child(5) { grid-area: level; }
+  .problems-table td:nth-child(6) { grid-area: score; text-align: start; }
+  .problems-table td:nth-child(6)::before { content: 'Rating '; font-size: 11px; color: var(--ink-3); font-weight: 400; }
+  .problems-table td:nth-child(7) { grid-area: rate; }
+  .problems-table td:nth-child(7)::before { content: '通过率 '; font-size: 11px; color: var(--ink-3); }
+  .problem-tags span { white-space: normal; }
+  .problem-title { display: inline; }
+  .problem-id { display: inline; margin-left: 6px; }
 }

@@ -1,3 +1,4 @@
+import { trendsPlugin } from './trendsPlugin'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import fs from 'node:fs'
@@ -34,7 +35,7 @@ function previewDataPlugin(): Plugin {
 
 export default defineConfig({
   base: './',
-  plugins: [react(), previewDataPlugin()],
+  plugins: [react(), previewDataPlugin(), trendsPlugin()],
   build: {
     target: 'es2020',
     reportCompressedSize: true,

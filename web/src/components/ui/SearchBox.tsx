@@ -125,7 +125,7 @@ function preloadPopularNames(): Promise<PlayerSearchEntry[]> {
  * Global search styled per the Light Luxury topbar. Small school/contest indexes
  * load on focus; the player index loads one prefix shard per debounced query.
  */
-export function SearchBox({ placeholder = '搜索选手、学校或比赛…' }: { placeholder?: string }) {
+export function SearchBox({ placeholder = '搜索选手、学校、比赛' }: { placeholder?: string }) {
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
@@ -138,6 +138,18 @@ export function SearchBox({ placeholder = '搜索选手、学校或比赛…' }:
   const [contests, setContests] = useState<SearchContest[] | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const [popularNames, setPopularNames] = useState<PlayerSearchEntry[] | null>(null)
+
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+      if (event.target instanceof HTMLElement && (event.target.matches('input, textarea, select') || event.target.isContentEditable)) return
+      event.preventDefault()
+      inputRef.current?.focus()
+    }
+    document.addEventListener('keydown', shortcut)
+    return () => document.removeEventListener('keydown', shortcut)
+  }, [])
 
   const debounced = useDebounce(query.trim(), DEBOUNCE_MS)
 
@@ -247,6 +259,7 @@ export function SearchBox({ placeholder = '搜索选手、学校或比赛…' }:
 
   function onKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
     if (event.key === 'Escape') {
+      event.currentTarget.blur()
       setOpen(false)
       return
     }
@@ -279,9 +292,13 @@ export function SearchBox({ placeholder = '搜索选手、学校或比赛…' }:
   const showPanel = open && debounced.length > 0
 
   return (
-    <div className="search" ref={containerRef}>
+    <div className="search" ref={containerRef} onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+    }}>
       <SearchIcon />
       <input
+        ref={inputRef}
+        aria-keyshortcuts="/"
         placeholder={placeholder}
         aria-label="搜索选手、学校或比赛"
         value={query}
@@ -290,6 +307,7 @@ export function SearchBox({ placeholder = '搜索选手、学校或比赛…' }:
           setActiveIndex(0)
         }}
         onFocus={() => setOpen(true)}
+        onClick={() => setOpen(true)}
         onMouseEnter={handleMouseEnter}
         onKeyDown={onKeyDown}
         role="combobox"
@@ -297,6 +315,7 @@ export function SearchBox({ placeholder = '搜索选手、学校或比赛…' }:
         aria-controls="search-results"
         aria-autocomplete="list"
       />
+      {!query && <kbd aria-hidden="true">/</kbd>}
       {showPanel ? (
         <div className="search__menu" id="search-results" role="listbox">
           {hits.length === 0 ? (

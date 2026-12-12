@@ -225,91 +225,6 @@ export interface ContestDetail {
 }
 
 /* ------------------------------------------------------------------ *
- * predictions-index.json + predictions/<slug>.json
- * ------------------------------------------------------------------ */
-
-export interface PredictionIndexEntry {
-  id: string
-  slug: string
-  title: string
-  shortTitle: string
-  startAt: string | null
-  category: string
-  teamCount: number
-  officialTeamCount: number
-  starredTeamCount: number
-  totalMembers: number
-  matchedMembers: number
-}
-
-export interface PredictionMember {
-  key: string
-  name: string
-  matched: boolean
-  matchedOfficial: boolean
-  rating: number
-  officialRating: number
-}
-
-export interface PredictionTeam {
-  number: number
-  name: string
-  org: string
-  seat: string
-  official: boolean
-  members: PredictionMember[]
-  matchedMembers: number
-  matchedOfficialMembers: number
-  allStrength: number
-  officialStrength: number
-  allRank: number
-  officialRank: number | null
-  historicalMedals?: {
-    gold: number
-    silver: number
-    bronze: number
-  }
-  historicalMedalsByTier?: Record<
-    'final' | 'regional' | 'invitational' | 'provincial',
-    {
-      gold: number
-      silver: number
-      bronze: number
-    }
-  >
-  medalRank?: number | null
-}
-
-export interface PredictionSchool {
-  rank: number
-  org: string
-  teamNumber: number
-  teamName: string
-  strength: number
-  award: string | null
-}
-
-export interface PredictionPrize {
-  schoolBestTeamOnly?: boolean
-  eligibleScope?: string
-  awards?: Array<{ label: string; count: number }>
-}
-
-export interface PredictionDetail extends PredictionIndexEntry {
-  source: string
-  sourceDate: string | null
-  ratingCutoff: string
-  ratedContestCount: number
-  officialMembers: number
-  matchedOfficialMembers: number
-  priorRating: number
-  prize: PredictionPrize
-  schools: PredictionSchool[]
-  teams: PredictionTeam[]
-  notes: string[]
-}
-
-/* ------------------------------------------------------------------ *
  * players/<shard>.json
  * ------------------------------------------------------------------ */
 
@@ -922,26 +837,6 @@ export interface SchoolResultRow {
 }
 
 /* ------------------------------------------------------------------ *
- * period-index.json  (array-compressed official-participation timelines)
- * ------------------------------------------------------------------ */
-
-/**
- * One player's official-participation timeline, array-compressed:
- * `[key, name, org, dates, ratings]`. `dates` are `YYYYMMDD` ints in ascending
- * (chronological) order; `ratings` is the parallel array of official-board
- * display ratings *after* each of those contests (one decimal). Players with no
- * official participation are absent from the file entirely. Drives the 时间段
- * (period) board — see `pages/leaderboard/period.ts`.
- */
-export type PeriodRow = [
-  key: string,
-  name: string,
-  org: string,
-  dates: number[],
-  ratings: number[],
-]
-
-/* ------------------------------------------------------------------ *
  * Fetch layer with in-memory caching
  * ------------------------------------------------------------------ */
 
@@ -1166,14 +1061,6 @@ export function getProblemsIndex(): Promise<ProblemIndexRow[]> {
   return getAllProblemsIndex().then((rows) =>
     rows.filter((row) => isIndividualProblemUrl(row.problemUrl) && validProblemTitle(row.title, row.alias)),
   )
-}
-
-export function getPredictionsIndex(): Promise<PredictionIndexEntry[]> {
-  return fetchJson<PredictionIndexEntry[]>('predictions-index.json')
-}
-
-export function getPrediction(slug: string): Promise<PredictionDetail> {
-  return fetchJson<PredictionDetail>(`predictions/${slug}.json`)
 }
 
 export async function getContest(slug: string): Promise<ContestDetail> {
@@ -1405,4 +1292,7 @@ export async function getSkillLeaderboardPlayers(): Promise<SkillLeaderboardPlay
     }
   }
   return players
+}
+export function getTrendFile(file: string): Promise<Record<string, number[]>> {
+  return fetchJson(`trends/${file}.json`)
 }

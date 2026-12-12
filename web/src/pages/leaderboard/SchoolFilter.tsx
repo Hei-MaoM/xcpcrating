@@ -1,3 +1,4 @@
+import { Icon } from '../../components/ui/Icon'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Caret, SearchIcon } from '../../components/ui'
 import {
@@ -65,6 +66,7 @@ export function SchoolFilter({ value, options, onChange, disabled }: SchoolFilte
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
       >
+        <Icon name="school" size={16} />
         <span>{value ?? ALL_LABEL}</span>
         <span className="caret">
           <Caret dir={open ? 'up' : 'down'} />
